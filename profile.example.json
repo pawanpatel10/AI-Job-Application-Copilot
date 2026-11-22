@@ -1,0 +1,23 @@
+{
+  "full_name": "Your Name",
+  "email": "you@example.com",
+  "phone": "+1 555 0100",
+  "location": "City, Country",
+  "github_url": "https://github.com/your-username",
+  "linkedin_url": "https://www.linkedin.com/in/your-username",
+  "desired_job_titles": [
+    "Software Engineer"
+  ],
+  "minimum_salary": null,
+  "work_modes": [
+    "remote"
+  ],
+  "skills": [
+    "Python",
+    "SQL"
+  ],
+  "screening_answers": {
+    "work_authorization": "Replace with your answer",
+    "notice_period": "Replace with your answer"
+  }
+}
