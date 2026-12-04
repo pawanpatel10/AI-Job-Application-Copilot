@@ -48,3 +48,27 @@ information. Keep `profile.example.json` free of real contact details.
 - `profile.py` defines a typed contract with Pydantic.
 - JSON is the editable data format; Python code loads and validates it.
 - Tests document the expected behavior and protect the contract as we grow.
+
+## Step 2: SQLite job storage
+
+The storage layer uses Python's standard-library `sqlite3` module, so it does
+not add a database dependency.
+
+### Run the storage tests
+
+```powershell
+python -m pytest
+```
+
+The tests cover inserting jobs, preventing duplicate job URLs, listing by
+pipeline status, and changing a job to `FILLED` or `APPLIED`.
+
+### Pipeline status
+
+Jobs move through these states:
+
+- `PENDING_REVIEW`: discovered and waiting for human review.
+- `FILLED`: the browser agent has filled the form, but the user has not submitted it.
+- `APPLIED`: the user reviewed and submitted the application.
+
+The storage layer does not submit applications or open a browser.
