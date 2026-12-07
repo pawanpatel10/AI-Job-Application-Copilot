@@ -118,6 +118,21 @@ class JobRepository:
             ).fetchone()
             return row is not None
 
+    def update_fit(
+        self, job_id: int, fit_score: int, missing_skills: list[str]
+    ) -> Job:
+        if not 0 <= fit_score <= 100:
+            raise ValueError("Fit score must be between 0 and 100.")
+
+        with self._connect() as connection:
+            cursor = connection.execute(
+                "UPDATE jobs SET fit_score = ?, missing_skills = ? WHERE id = ?",
+                (fit_score, json.dumps(missing_skills), job_id),
+            )
+            if cursor.rowcount == 0:
+                raise KeyError(f"No job exists with id {job_id}.")
+            return self._get_by_id(connection, job_id)
+
     def list(self, status: JobStatus | None = None) -> list[Job]:
         query = "SELECT * FROM jobs"
         parameters: tuple[object, ...] = ()

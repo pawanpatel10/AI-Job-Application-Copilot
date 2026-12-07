@@ -10,8 +10,8 @@ We will build this in small vertical slices:
    screening answers used by every later component.
 2. **Job storage:** save normalized jobs and pipeline statuses in SQLite.
 3. **Job ingestion:** collect jobs from an explicit, respectful source.
-4. **Fit scoring:** compare a job description with the profile using a
-   structured result.
+4. **Fit scoring (current step):** compare a job description with the profile
+   using an explainable, structured baseline result.
 5. **Browser prefill:** open a visible browser and stop before submission.
 6. **Dashboard workflow:** review jobs and trigger the safe prefill flow.
 
@@ -89,3 +89,23 @@ Replace `acme` with the board token/site identifier shown in the employer's
 public Greenhouse or Lever job-board URL. Use `--timeout` to override the
 15-second per-request timeout. Import tests use mocked responses and do not
 make live network requests.
+
+## Step 4: explainable baseline fit scoring
+
+The first scorer is deterministic; it does not call an LLM or send your profile
+to a provider. It awards 80% of the score for profile skills explicitly found
+in the job title/description and 20% for overlap between the job title and your
+desired titles. Its Pydantic result includes the score, matched skills, profile
+skills not mentioned, title/skill evidence, and whether the score meets the
+threshold.
+
+Create and personalize `profile.json` first, then run:
+
+```powershell
+python -m job_copilot.scoring --profile profile.json --database jobs.sqlite3 --minimum-score 80
+```
+
+The command scores jobs still in `PENDING_REVIEW` and saves the score and
+unmentioned profile skills to SQLite. Jobs below the threshold remain stored
+and visible; the threshold is a review signal, not a deletion filter. This
+baseline is a learning aid, not a guarantee of job suitability.
