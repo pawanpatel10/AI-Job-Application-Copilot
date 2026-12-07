@@ -72,3 +72,20 @@ Jobs move through these states:
 - `APPLIED`: the user reviewed and submitted the application.
 
 The storage layer does not submit applications or open a browser.
+
+## Step 3: public job ingestion
+
+The ingestion command fetches current public listings from one explicitly
+selected Greenhouse board or Lever site and stores them as `PENDING_REVIEW`.
+It does not crawl other sites, send your profile anywhere, score jobs, or
+submit applications. Re-running a scan skips job URLs already in the database.
+
+```powershell
+python -m job_copilot.ingestion greenhouse --board-token acme --company "Acme" --database jobs.sqlite3
+python -m job_copilot.ingestion lever --site acme --company "Acme" --database jobs.sqlite3
+```
+
+Replace `acme` with the board token/site identifier shown in the employer's
+public Greenhouse or Lever job-board URL. Use `--timeout` to override the
+15-second per-request timeout. Import tests use mocked responses and do not
+make live network requests.

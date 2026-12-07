@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
+import json
 import sqlite3
 from enum import StrEnum
-import json
 from pathlib import Path
 from typing import Iterable
 
@@ -109,6 +109,14 @@ class JobRepository:
             if row is None:
                 return None
             return self._row_to_job(row, json.loads(row["missing_skills"]))
+
+    def contains_url(self, url: str) -> bool:
+        with self._connect() as connection:
+            row = connection.execute(
+                "SELECT 1 FROM jobs WHERE url = ?",
+                (url,),
+            ).fetchone()
+            return row is not None
 
     def list(self, status: JobStatus | None = None) -> list[Job]:
         query = "SELECT * FROM jobs"
