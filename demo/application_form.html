@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Local Application Form Demo</title>
+    <style>
+      body { font-family: sans-serif; margin: 2rem auto; max-width: 38rem; padding: 0 1rem; }
+      label { display: block; font-weight: 600; margin-top: 1rem; }
+      input { box-sizing: border-box; margin-top: 0.3rem; padding: 0.5rem; width: 100%; }
+      button { margin-top: 1.5rem; padding: 0.6rem 1rem; }
+      #notice { background: #fff3cd; padding: 0.8rem; }
+    </style>
+  </head>
+  <body>
+    <h1>Local application form demo</h1>
+    <p id="notice">Demo only: review the fields. The copilot will not submit this form.</p>
+    <form id="application-form">
+      <label for="full-name">Full name</label>
+      <input id="full-name" name="full_name" autocomplete="name">
+
+      <label for="email">Email</label>
+      <input id="email" name="email" type="email" autocomplete="email">
+
+      <label for="phone">Phone</label>
+      <input id="phone" name="phone" type="tel" autocomplete="tel">
+
+      <label for="location">Location</label>
+      <input id="location" name="location" autocomplete="address-level2">
+
+      <label for="github">GitHub profile</label>
+      <input id="github" name="github_url" type="url">
+
+      <label for="linkedin">LinkedIn profile</label>
+      <input id="linkedin" name="linkedin_url" type="url">
+
+      <button id="submit-application" type="submit">Submit application</button>
+    </form>
+    <p id="submission-status">Not submitted.</p>
+    <script>
+      window.applicationSubmitted = false;
+      document.querySelector("#application-form").addEventListener("submit", (event) => {
+        event.preventDefault();
+        window.applicationSubmitted = true;
+        document.querySelector("#submission-status").textContent = "Submitted.";
+      });
+    </script>
+  </body>
+</html>
