@@ -1,0 +1,147 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Job Application Copilot</title>
+  <style>
+    :root {
+      color-scheme: light;
+      font: 16px/1.5 system-ui, sans-serif;
+      color: #18212f;
+      background: #f3f5f8;
+    }
+    body { max-width: 900px; margin: 0 auto; padding: 2rem 1rem; }
+    h1 { margin-bottom: 0.25rem; }
+    .muted { color: #536174; }
+    .notice { padding: 0.8rem 1rem; background: #fff7db; border-left: 4px solid #d59b00; }
+    #message { min-height: 1.5rem; }
+    #jobs { display: grid; gap: 1rem; }
+    article { padding: 1rem 1.25rem; border: 1px solid #d8dee8; border-radius: 8px; background: white; }
+    article h2 { margin: 0; font-size: 1.2rem; }
+    .job-meta { margin: 0.25rem 0 0.8rem; }
+    .job-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 0.6rem; margin-top: 1rem; }
+    button, select { font: inherit; padding: 0.4rem 0.65rem; }
+    button { cursor: pointer; }
+    a { color: #1456a0; }
+    details { margin-top: 0.7rem; }
+    .empty { padding: 1rem; background: white; border-radius: 8px; }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>Job Application Copilot</h1>
+    <p class="muted">Review jobs saved in your local database.</p>
+    <p class="notice">Prefill opens only the local demo form. It does not open job sites or submit applications. Review any real application yourself.</p>
+  </header>
+  <p id="message" role="status" aria-live="polite"></p>
+  <main id="jobs" aria-label="Saved jobs"></main>
+  <script>
+    const jobsRoot = document.querySelector("#jobs");
+    const message = document.querySelector("#message");
+    const statusOptions = ["PENDING_REVIEW", "FILLED", "APPLIED"];
+
+    async function request(path, options) {
+      const response = await fetch(path, options);
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.error || `Request failed (${response.status}).`);
+      return result;
+    }
+
+    function text(tag, value, className) {
+      const element = document.createElement(tag);
+      element.textContent = value;
+      if (className) element.className = className;
+      return element;
+    }
+
+    async function refresh() {
+      try {
+        const { jobs } = await request("/api/jobs");
+        jobsRoot.replaceChildren();
+        if (jobs.length === 0) {
+          jobsRoot.append(text("p", "No jobs are stored yet. Import jobs to see them here.", "empty"));
+          return;
+        }
+
+        for (const job of jobs) {
+          const card = document.createElement("article");
+          card.append(text("h2", job.title));
+          card.append(text("p", `${job.company} · ${job.location || "Location not specified"} · ${job.status}`, "job-meta"));
+
+          const link = document.createElement("a");
+          link.href = job.url;
+          link.target = "_blank";
+          link.rel = "noopener noreferrer";
+          link.textContent = "View job listing";
+          card.append(link);
+
+          if (job.fit_score !== null) {
+            card.append(text("p", `Fit score: ${job.fit_score}/100`));
+          }
+          if (job.missing_skills.length > 0) {
+            card.append(text("p", `Profile skills not mentioned: ${job.missing_skills.join(", ")}`));
+          }
+          const description = document.createElement("details");
+          description.append(text("summary", "Job description"));
+          description.append(text("p", job.description));
+          card.append(description);
+
+          const actions = document.createElement("div");
+          actions.className = "job-actions";
+          const status = document.createElement("select");
+          status.setAttribute("aria-label", `Status for ${job.title} at ${job.company}`);
+          for (const value of statusOptions) {
+            const option = document.createElement("option");
+            option.value = value;
+            option.textContent = value.replaceAll("_", " ");
+            option.selected = value === job.status;
+            status.append(option);
+          }
+          const save = document.createElement("button");
+          save.textContent = "Save status";
+          save.addEventListener("click", async () => {
+            await performAction(save, async () => {
+              await request(`/api/jobs/${job.id}/status`, {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ status: status.value })
+              });
+              message.textContent = "Job status updated.";
+              await refresh();
+            });
+          });
+          const prefill = document.createElement("button");
+          prefill.textContent = "Open local prefill demo";
+          prefill.addEventListener("click", async () => {
+            message.textContent = "The local demo browser will open. Close it after review to finish this action.";
+            await performAction(prefill, async () => {
+              await request(`/api/jobs/${job.id}/prefill`, { method: "POST" });
+              message.textContent = "Demo reviewed; job marked FILLED. The application was not submitted.";
+              await refresh();
+            });
+          });
+          actions.append(status, save, prefill);
+          card.append(actions);
+          jobsRoot.append(card);
+        }
+      } catch (error) {
+        message.textContent = error.message;
+      }
+    }
+
+    async function performAction(button, action) {
+      button.disabled = true;
+      try {
+        await action();
+      } catch (error) {
+        message.textContent = error.message;
+      } finally {
+        button.disabled = false;
+      }
+    }
+
+    refresh();
+  </script>
+</body>
+</html>
