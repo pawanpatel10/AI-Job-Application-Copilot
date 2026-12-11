@@ -12,9 +12,10 @@ We will build this in small vertical slices:
 3. **Job ingestion:** collect jobs from an explicit, respectful source.
 4. **Fit scoring:** compare a job description with the profile
    using an explainable, structured baseline result.
-5. **Browser prefill (current step):** open a visible local demo form and stop
+5. **Browser prefill:** open a visible local demo form and stop
    before submission.
-6. **Dashboard workflow:** review jobs and trigger the safe prefill flow.
+6. **Dashboard workflow (current step):** review saved jobs and trigger the
+   safe local prefill demo.
 
 The application will never submit a job application automatically. A person
 must review the completed form and click the final submit button.
@@ -133,3 +134,22 @@ python -m job_copilot.browser_prefill --profile profile.json
 The command pauses while you review the local page, then closes after you press
 Enter. Tests run headlessly against the same local form and verify that it
 remains unsubmitted.
+
+## Step 6: local dashboard workflow
+
+Start the dashboard after importing jobs and preparing `profile.json`:
+
+```powershell
+python -m job_copilot.dashboard --profile profile.json --database jobs.sqlite3
+```
+
+Open the printed `http://127.0.0.1:8765/` address in your browser. The dashboard
+shows saved jobs, fit scores, missing skills, descriptions, and pipeline
+statuses. Use **Save status** to update a job, or **Open local prefill demo** to
+open the local sample form in a separate visible browser window. The selected
+job's listing URL is never opened by the prefill action. After you close the
+demo window, that job is marked `FILLED`; mark a job `APPLIED` only after you
+personally review and submit it on the employer's website.
+
+The server binds to `127.0.0.1` by default and stores no profile data in the
+dashboard page. Keep it on localhost; do not expose it to a network.

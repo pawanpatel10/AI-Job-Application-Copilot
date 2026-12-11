@@ -6,6 +6,7 @@ import argparse
 import sys
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Callable
 
 from playwright.sync_api import Error, Page, sync_playwright
 from pydantic import ValidationError
@@ -47,6 +48,28 @@ def prefill_application_form(page: Page, profile: Profile) -> PrefillReport:
     return PrefillReport(tuple(filled), tuple(skipped))
 
 
+def run_prefill_demo(
+    profile: Profile,
+    review: Callable[[Page, PrefillReport], None],
+) -> PrefillReport:
+    """Open the local demo, prefill it, and keep it open during review."""
+
+    demo_form = _demo_form_path()
+    if not demo_form.is_file():
+        raise FileNotFoundError(f"Local demo form was not found: {demo_form}")
+
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch(headless=False)
+        try:
+            page = browser.new_page()
+            page.goto(demo_form.as_uri())
+            report = prefill_application_form(page, profile)
+            review(page, report)
+            return report
+        finally:
+            browser.close()
+
+
 def _demo_form_path() -> Path:
     return Path(__file__).resolve().parents[2] / "demo" / "application_form.html"
 
@@ -63,26 +86,19 @@ def main(argv: list[str] | None = None) -> int:
     args = _build_parser().parse_args(argv)
     try:
         profile = load_profile(Path(args.profile))
-        demo_form = _demo_form_path()
-        if not demo_form.is_file():
-            raise FileNotFoundError(f"Local demo form was not found: {demo_form}")
-
-        with sync_playwright() as playwright:
-            browser = playwright.chromium.launch(headless=False)
-            try:
-                page = browser.new_page()
-                page.goto(demo_form.as_uri())
-                report = prefill_application_form(page, profile)
-                print(f"Filled fields: {', '.join(report.filled_fields)}")
-                if report.skipped_fields:
-                    print(f"Skipped fields: {', '.join(report.skipped_fields)}")
-                input("Review the visible local form. Press Enter to close the browser.")
-            finally:
-                browser.close()
+        run_prefill_demo(profile, _review_in_terminal)
     except (OSError, ValueError, ValidationError, Error) as error:
         print(f"Browser prefill failed: {error}", file=sys.stderr)
         return 1
     return 0
+
+
+def _review_in_terminal(page: Page, report: PrefillReport) -> None:
+    del page
+    print(f"Filled fields: {', '.join(report.filled_fields)}")
+    if report.skipped_fields:
+        print(f"Skipped fields: {', '.join(report.skipped_fields)}")
+    input("Review the visible local form. Press Enter to close the browser.")
 
 
 if __name__ == "__main__":
