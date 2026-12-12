@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import argparse
+import csv
+import io
 import json
 import sqlite3
 import sys
@@ -10,12 +12,13 @@ from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Callable
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 from playwright.sync_api import Error as PlaywrightError
 from pydantic import BaseModel, ConfigDict, ValidationError
 
 from job_copilot.browser_prefill import run_prefill_demo
+from job_copilot.export import job_export_row
 from job_copilot.jobs import JobRepository, JobStatus
 from job_copilot.profile import Profile, load_profile
 
@@ -50,11 +53,16 @@ def _make_handler(
 ) -> type[BaseHTTPRequestHandler]:
     class DashboardHandler(BaseHTTPRequestHandler):
         def do_GET(self) -> None:
-            path = urlsplit(self.path).path
+            parsed = urlsplit(self.path)
+            path = parsed.path
             if path == "/":
                 self._send_dashboard()
             elif path == "/api/jobs":
                 self._send_jobs()
+            elif path == "/api/summary":
+                self._send_summary()
+            elif path in {"/api/jobs/export.csv", "/api/jobs/export.json"}:
+                self._send_export(path, parse_qs(parsed.query))
             else:
                 self._send_json(HTTPStatus.NOT_FOUND, {"error": "Not found."})
 
@@ -94,6 +102,83 @@ def _make_handler(
                 )
                 return
             self._send_json(HTTPStatus.OK, {"jobs": jobs})
+
+        def _send_summary(self) -> None:
+            try:
+                jobs = repository.list()
+            except sqlite3.Error as error:
+                self._send_json(
+                    HTTPStatus.INTERNAL_SERVER_ERROR,
+                    {"error": f"Summary could not be loaded: {error}"},
+                )
+                return
+
+            scores = [job.fit_score for job in jobs if job.fit_score is not None]
+            status_counts = {
+                status.value: sum(job.status == status for job in jobs)
+                for status in JobStatus
+            }
+            summary = {
+                "total": len(jobs),
+                "average_fit_score": (
+                    round(sum(scores) / len(scores), 1) if scores else None
+                ),
+                "by_status": status_counts,
+            }
+            self._send_json(HTTPStatus.OK, summary)
+
+        def _send_export(self, path: str, query: dict[str, list[str]]) -> None:
+            status = None
+            status_values = query.get("status")
+            if status_values:
+                try:
+                    status = JobStatus(status_values[0])
+                except ValueError:
+                    self._send_json(
+                        HTTPStatus.BAD_REQUEST,
+                        {"error": "Invalid status filter."},
+                    )
+                    return
+
+            try:
+                rows = [
+                    job_export_row(job)
+                    for job in repository.list(status)
+                ]
+            except sqlite3.Error as error:
+                self._send_json(
+                    HTTPStatus.INTERNAL_SERVER_ERROR,
+                    {"error": f"Jobs could not be exported: {error}"},
+                )
+                return
+
+            if path.endswith(".json"):
+                content = json.dumps(rows, indent=2).encode("utf-8")
+                content_type = "application/json"
+                filename = "job-history.json"
+            else:
+                fieldnames = [
+                    "id", "title", "company", "url", "location", "work_mode",
+                    "fit_score", "missing_skills", "status",
+                ]
+                output = io.StringIO(newline="")
+                writer = csv.DictWriter(output, fieldnames=fieldnames)
+                writer.writeheader()
+                writer.writerows(rows)
+                content = output.getvalue().encode("utf-8")
+                content_type = "text/csv"
+                filename = "job-history.csv"
+
+            self.send_response(HTTPStatus.OK)
+            self.send_header("Content-Type", f"{content_type}; charset=utf-8")
+            self.send_header(
+                "Content-Disposition",
+                f'attachment; filename="{filename}"',
+            )
+            self.send_header("Content-Length", str(len(content)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(content)
 
         def _update_status(self, path: str) -> None:
             job_id = self._job_id(path, "status")

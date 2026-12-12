@@ -30,6 +30,8 @@ def prefill_application_form(page: Page, profile: Profile) -> PrefillReport:
         ("Location", profile.location),
         ("GitHub profile", str(profile.github_url)),
         ("LinkedIn profile", str(profile.linkedin_url)),
+        ("Work authorization", profile.screening_answers.work_authorization),
+        ("Notice period", profile.screening_answers.notice_period),
     )
     filled: list[str] = []
     skipped: list[str] = []

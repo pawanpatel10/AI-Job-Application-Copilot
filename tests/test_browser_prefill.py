@@ -28,8 +28,18 @@ def test_prefill_local_demo_and_leave_submit_untouched() -> None:
                 "Location",
                 "GitHub profile",
                 "LinkedIn profile",
+                "Work authorization",
+                "Notice period",
             )
             assert page.get_by_label("Email").input_value() == profile.email
+            assert (
+                page.get_by_label("Work authorization").input_value()
+                == profile.screening_answers.work_authorization
+            )
+            assert (
+                page.get_by_label("Notice period").input_value()
+                == profile.screening_answers.notice_period
+            )
             assert page.locator("#submission-status").inner_text() == "Not submitted."
             assert page.evaluate("window.applicationSubmitted") is False
         finally:

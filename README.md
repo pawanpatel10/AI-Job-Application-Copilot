@@ -14,8 +14,16 @@ We will build this in small vertical slices:
    using an explainable, structured baseline result.
 5. **Browser prefill:** open a visible local demo form and stop
    before submission.
-6. **Dashboard workflow (current step):** review saved jobs and trigger the
+6. **Dashboard workflow:** review saved jobs and trigger the
    safe local prefill demo.
+7. **Screening-answer prefill:** reuse validated work authorization and notice
+   period answers in the local demo.
+8. **Application history export (current step):** export locally stored job
+   history to CSV or JSON.
+9. **Dashboard downloads:** download the currently filtered job history as
+   CSV or JSON.
+10. **Dashboard summary (current step):** show local pipeline counts and average
+    scored fit at a glance.
 
 The application will never submit a job application automatically. A person
 must review the completed form and click the final submit button.
@@ -115,8 +123,9 @@ baseline is a learning aid, not a guarantee of job suitability.
 ## Step 5: local browser prefill demo
 
 This step uses Playwright to fill a local HTML demo with the contact fields
-from `profile.json`. It does not navigate to a job board, and it never clicks
-the submit button. The browser opens visibly so you can inspect the values.
+and screening answers from `profile.json`, including work authorization and
+notice period. It does not navigate to a job board, and it never clicks the
+submit button. The browser opens visibly so you can inspect the values.
 
 Install the Playwright browser once:
 
@@ -155,3 +164,32 @@ that status unless confirmation is included.
 
 The server binds to `127.0.0.1` by default and stores no profile data in the
 dashboard page. Keep it on localhost; do not expose it to a network.
+
+## Step 8: application history export
+
+Export all stored jobs or filter them by pipeline status:
+
+```powershell
+python -m job_copilot.export --database jobs.sqlite3 --output history.csv
+python -m job_copilot.export --database jobs.sqlite3 --output applied.json --status APPLIED --format json
+```
+
+The output is read-only data derived from the local database. It includes the
+job title, company, URL, location, fit score, missing skills, and pipeline
+status. It excludes profile contact and screening answers. JSON is selected
+automatically for a `.json` filename; CSV is used otherwise or when
+`--format csv` is explicitly selected.
+
+## Step 9: dashboard exports
+
+The dashboard also provides **Download CSV** and **Download JSON** links. The
+links include the selected status filter, so they export the same view shown on
+the page. Downloads contain only job history fields and never include profile
+contact or screening answers.
+
+## Step 10: dashboard summary
+
+The dashboard overview summarizes the entire local database: total jobs,
+average fit score across jobs that have been scored, and counts for pending,
+filled, and applied pipeline statuses. It changes after status updates and
+never sends profile or job data outside localhost.

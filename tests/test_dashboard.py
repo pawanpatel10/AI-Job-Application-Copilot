@@ -1,5 +1,6 @@
 import json
 import threading
+from urllib.parse import quote
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
@@ -75,6 +76,53 @@ def test_dashboard_lists_saved_jobs(dashboard) -> None:
     assert result["jobs"][0]["status"] == JobStatus.PENDING_REVIEW.value
 
 
+def test_dashboard_summary_uses_status_counts_and_average_score(dashboard) -> None:
+    repository, _profile_path, base_url, _prefill_calls = dashboard
+    pending = add_job(repository)
+    filled = repository.add(
+        JobCreate(
+            title="Data Engineer",
+            company="Example Company",
+            url="https://jobs.example.com/data",
+            description="Build data pipelines.",
+            fit_score=70,
+        )
+    )
+    repository.update_status(pending.id, JobStatus.FILLED)
+    repository.update_status(filled.id, JobStatus.APPLIED)
+
+    with urlopen(f"{base_url}/api/summary") as response:
+        summary = json.load(response)
+
+    assert summary["total"] == 2
+    assert summary["average_fit_score"] == 70.0
+    assert summary["by_status"] == {
+        "PENDING_REVIEW": 0,
+        "FILLED": 1,
+        "APPLIED": 1,
+    }
+
+
+def test_dashboard_exports_filtered_jobs(dashboard) -> None:
+    repository, _profile_path, base_url, _prefill_calls = dashboard
+    job = add_job(repository)
+    repository.update_status(job.id, JobStatus.APPLIED)
+
+    with urlopen(
+        f"{base_url}/api/jobs/export.json?status={quote('APPLIED')}"
+    ) as response:
+        rows = json.load(response)
+        assert response.headers["Content-Disposition"].startswith("attachment")
+
+    assert len(rows) == 1
+    assert rows[0]["id"] == job.id
+    assert rows[0]["status"] == "APPLIED"
+
+    with urlopen(f"{base_url}/api/jobs/export.csv") as response:
+        content = response.read().decode("utf-8")
+    assert "title,company,url" in content
+
+
 def test_dashboard_updates_status_and_rejects_invalid_status(dashboard) -> None:
     repository, _profile_path, base_url, _prefill_calls = dashboard
     job = add_job(repository)
@@ -121,7 +169,7 @@ def test_dashboard_filters_by_status(dashboard) -> None:
             page.get_by_label("Filter jobs by status").select_option("FILLED")
 
             assert page.get_by_text(filled.title, exact=True).is_visible()
-            assert page.get_by_text(pending.title, exact=True).count() == 0
+            page.get_by_text(pending.title, exact=True).wait_for(state="detached")
         finally:
             browser.close()
 
