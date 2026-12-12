@@ -145,11 +145,13 @@ python -m job_copilot.dashboard --profile profile.json --database jobs.sqlite3
 
 Open the printed `http://127.0.0.1:8765/` address in your browser. The dashboard
 shows saved jobs, fit scores, missing skills, descriptions, and pipeline
-statuses. Use **Save status** to update a job, or **Open local prefill demo** to
+statuses. Filter jobs by status, use **Save status** to update a job, or **Open local prefill demo** to
 open the local sample form in a separate visible browser window. The selected
 job's listing URL is never opened by the prefill action. After you close the
 demo window, that job is marked `FILLED`; mark a job `APPLIED` only after you
-personally review and submit it on the employer's website.
+personally review and submit it on the employer's website. The dashboard asks
+for explicit confirmation before saving `APPLIED`, and its local API rejects
+that status unless confirmation is included.
 
 The server binds to `127.0.0.1` by default and stores no profile data in the
 dashboard page. Keep it on localhost; do not expose it to a network.

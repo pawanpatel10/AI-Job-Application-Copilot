@@ -24,6 +24,7 @@ class StatusUpdate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     status: JobStatus
+    submission_confirmed: bool = False
 
 
 PrefillRunner = Callable[[Path], None]
@@ -100,6 +101,15 @@ def _make_handler(
                 return
             try:
                 update = StatusUpdate.model_validate(self._read_json())
+                if (
+                    update.status == JobStatus.APPLIED
+                    and not update.submission_confirmed
+                ):
+                    self._send_json(
+                        HTTPStatus.BAD_REQUEST,
+                        {"error": "Confirm that you personally submitted the application."},
+                    )
+                    return
                 job = repository.update_status(job_id, update.status)
             except (ValueError, ValidationError, json.JSONDecodeError) as error:
                 self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(error)})
