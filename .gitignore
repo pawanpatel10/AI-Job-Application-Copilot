@@ -5,3 +5,12 @@ __pycache__/
 
 # Personal data
 profile.json
+sources.json
+.env
+*.sqlite
+*.sqlite3
+*.db
+*.sqlite-*
+*.sqlite3-*
+*.db-*
+*.pdf

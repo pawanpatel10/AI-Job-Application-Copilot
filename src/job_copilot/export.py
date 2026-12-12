@@ -5,11 +5,11 @@ from __future__ import annotations
 import argparse
 import csv
 import json
-import sqlite3
 import sys
 from pathlib import Path
 
 from pydantic import ValidationError
+from sqlalchemy.exc import SQLAlchemyError
 
 from job_copilot.jobs import Job, JobRepository, JobStatus
 
@@ -103,7 +103,7 @@ def main(argv: list[str] | None = None) -> int:
             status=status,
             format=format_name,
         )
-    except (OSError, ValueError, ValidationError, sqlite3.Error) as error:
+    except (OSError, ValueError, ValidationError, SQLAlchemyError) as error:
         print(f"Job export failed: {error}", file=sys.stderr)
         return 1
 

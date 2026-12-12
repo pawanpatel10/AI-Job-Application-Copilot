@@ -5,6 +5,7 @@
   "location": "City, Country",
   "github_url": "https://github.com/your-username",
   "linkedin_url": "https://www.linkedin.com/in/your-username",
+  "portfolio_url": null,
   "desired_job_titles": [
     "Software Engineer"
   ],
@@ -12,12 +13,21 @@
   "work_modes": [
     "remote"
   ],
+  "preferred_locations": [],
   "skills": [
     "Python",
     "SQL"
   ],
+  "experience_summary": "Replace with a short, factual summary from your resume.",
+  "resume_pdf_path": null,
   "screening_answers": {
     "work_authorization": "Replace with your answer",
-    "notice_period": "Replace with your answer"
+    "notice_period": "Replace with your answer",
+    "years_experience": null,
+    "requires_sponsorship": null,
+    "core_stack": [
+      "Python",
+      "SQL"
+    ]
   }
 }

@@ -4,11 +4,11 @@ from __future__ import annotations
 
 import argparse
 import re
-import sqlite3
 import sys
 from pathlib import Path
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from sqlalchemy.exc import SQLAlchemyError
 
 from job_copilot.jobs import Job, JobRepository, JobStatus
 from job_copilot.profile import Profile, load_profile
@@ -98,15 +98,19 @@ def score_pending_jobs(
     repository: JobRepository,
     minimum_score: int = 80,
 ) -> list[tuple[Job, FitResult]]:
-    """Score every pending job and persist its score and unmatched profile skills."""
+    """Score discovered jobs using the deterministic compatibility scorer."""
 
     results = []
     for job in repository.list(JobStatus.PENDING_REVIEW):
         result = score_job(profile, job, minimum_score)
-        updated_job = repository.update_fit(
+        updated_job = repository.save_evaluation(
             job.id,
-            result.score,
-            result.missing_skills,
+            fit_score=result.score,
+            matching_skills=result.matched_skills,
+            missing_skills=result.missing_skills,
+            tailored_summary="",
+            tailored_cover_note="",
+            should_apply=result.meets_threshold,
         )
         results.append((updated_job, result))
     return results
@@ -114,7 +118,7 @@ def score_pending_jobs(
 
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Score pending jobs against your validated profile."
+        description="Score discovered jobs using deterministic profile matching."
     )
     parser.add_argument("--profile", default="profile.json")
     parser.add_argument("--database", default="jobs.sqlite3")
@@ -128,13 +132,13 @@ def main(argv: list[str] | None = None) -> int:
         profile = load_profile(Path(args.profile))
         repository = JobRepository(args.database)
         results = score_pending_jobs(profile, repository, args.minimum_score)
-    except (OSError, ValueError, ValidationError, sqlite3.Error) as error:
+    except (OSError, ValueError, ValidationError, SQLAlchemyError) as error:
         print(f"Job scoring failed: {error}", file=sys.stderr)
         return 1
 
     qualified = sum(result.meets_threshold for _, result in results)
     print(
-        f"Scored {len(results)} pending jobs; {qualified} meet the "
+        f"Scored {len(results)} discovered jobs; {qualified} meet the "
         f"{args.minimum_score} threshold."
     )
     for job, result in results:

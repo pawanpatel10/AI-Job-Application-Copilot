@@ -1,0 +1,14 @@
+{
+  "greenhouse": [
+    {
+      "company_name": "Example Corp",
+      "board_token": "examplecorp"
+    }
+  ],
+  "lever": [
+    {
+      "company_name": "Example Labs",
+      "site": "examplelabs"
+    }
+  ]
+}

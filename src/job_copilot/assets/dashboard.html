@@ -1,0 +1,463 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>AI Job Application Copilot</title>
+  <style>
+    :root {
+      color-scheme: light;
+      font: 16px/1.5 system-ui, sans-serif;
+      color: #18212f;
+      background: #f3f5f8;
+    }
+    body { max-width: 1000px; margin: 0 auto; padding: 2rem 1rem; }
+    h1 { margin-bottom: 0.25rem; }
+    .muted { color: #536174; }
+    .notice { padding: 0.8rem 1rem; background: #fff7db; border-left: 4px solid #d59b00; }
+    #message { min-height: 1.5rem; }
+    #jobs { display: grid; gap: 1rem; }
+    article, .panel { padding: 1rem 1.25rem; border: 1px solid #d8dee8; border-radius: 8px; background: white; }
+    article h2 { margin: 0; font-size: 1.2rem; }
+    .job-meta { margin: 0.25rem 0 0.8rem; }
+    .job-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 0.6rem; margin-top: 1rem; }
+    button, select, input, textarea { font: inherit; padding: 0.4rem 0.65rem; }
+    button { cursor: pointer; }
+    button:disabled { cursor: wait; opacity: 0.6; }
+    a { color: #1456a0; }
+    details { margin-top: 0.7rem; }
+    .empty { padding: 1rem; background: white; border-radius: 8px; }
+    .filters { display: flex; flex-wrap: wrap; align-items: center; gap: 0.8rem; margin: 1rem 0; }
+    .tabs { display: flex; flex-wrap: wrap; gap: 0.4rem; margin: 0.75rem 0; }
+    .tab-btn { border: 1px solid #cbd5e1; border-radius: 6px; background: white; color: #18212f; }
+    .tab-btn.active { background: #1456a0; border-color: #1456a0; color: white; font-weight: 600; }
+    .fetch-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 0.75rem; margin: 1rem 0; }
+    .badge { display: inline-block; padding: 0.1rem 0.5rem; border-radius: 999px; background: #e8eef7; font-size: 0.85rem; font-weight: 600; }
+    #prefill-audit { margin: 0.5rem 0; padding: 0.75rem 1rem; border: 1px solid #d8dee8; border-radius: 8px; background: white; }
+    #prefill-audit[hidden] { display: none; }
+    #summary { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 0.8rem; margin: 1rem 0; }
+    .metric { padding: 0.8rem 1rem; border: 1px solid #d8dee8; border-radius: 8px; background: white; }
+    .metric strong { display: block; font-size: 1.4rem; }
+    form { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.75rem; }
+    form label { display: grid; gap: 0.25rem; }
+    form .wide { grid-column: 1 / -1; }
+    form button { justify-self: start; }
+    textarea { min-height: 8rem; }
+    @media (max-width: 640px) { form { grid-template-columns: 1fr; } form .wide { grid-column: auto; } }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>AI Job Application Copilot</h1>
+    <p class="muted">Locally score job descriptions, queue strong matches, then review every application yourself.</p>
+    <p class="notice">The fit model runs through local Ollama. A visible browser can fill supported fields only after you confirm the form. CAPTCHA/security checks and final submission are always manual. The copilot never clicks Submit.</p>
+  </header>
+  <section id="summary" aria-label="Job pipeline summary">
+    <p class="metric"><strong id="total-jobs">-</strong>Total jobs</p>
+    <p class="metric"><strong id="average-score">-</strong>Average fit score</p>
+    <p class="metric"><strong id="queued-count">-</strong>Queued</p>
+    <p class="metric"><strong id="filled-count">-</strong>Filled</p>
+    <p class="metric"><strong id="applied-count">-</strong>Applied</p>
+  </section>
+  <section class="panel" aria-labelledby="add-job-heading">
+    <h2 id="add-job-heading">Add a job posting</h2>
+    <p class="muted">Enter a public posting URL and paste its description. This app does not fetch arbitrary URLs.</p>
+    <form id="job-form">
+      <label>Job URL
+        <input name="job_url" type="url" required placeholder="https://jobs.example.com/role">
+      </label>
+      <label>Company
+        <input name="company_name" required>
+      </label>
+      <label>Job title
+        <input name="job_title" required>
+      </label>
+      <label>Location
+        <input name="location">
+      </label>
+      <label>Work mode
+        <select name="work_mode">
+          <option value="">Not specified</option>
+          <option>Remote</option>
+          <option>Hybrid</option>
+          <option>On-site</option>
+        </select>
+      </label>
+      <label>Salary information
+        <input name="salary_info" placeholder="Optional">
+      </label>
+      <label class="wide">Job description
+        <textarea name="job_description" required></textarea>
+      </label>
+      <button type="submit">Save, score and queue if it matches</button>
+    </form>
+  </section>
+  <section class="panel fetch-bar" aria-label="Configured job sources">
+    <button id="fetch-sources-btn" type="button">Fetch &amp; Score New Jobs</button>
+    <label for="poll-interval">Auto-poll
+      <select id="poll-interval">
+        <option value="0">Off</option>
+        <option value="900000">Every 15 min</option>
+        <option value="1800000">Every 30 min</option>
+        <option value="3600000">Every 60 min</option>
+      </select>
+    </label>
+    <span id="fetch-summary" class="muted"></span>
+  </section>
+  <div class="tabs" role="tablist" aria-label="Status quick tabs">
+    <button type="button" role="tab" class="tab-btn active" data-status="">All</button>
+    <button type="button" role="tab" class="tab-btn" data-status="QUEUED">Queued</button>
+    <button type="button" role="tab" class="tab-btn" data-status="FILLED">Filled</button>
+    <button type="button" role="tab" class="tab-btn" data-status="APPLIED">Applied</button>
+    <button type="button" role="tab" class="tab-btn" data-status="REJECTED">Rejected</button>
+  </div>
+  <div class="filters">
+    <label for="status-filter">Filter jobs by status</label>
+    <select id="status-filter">
+      <option value="">All statuses</option>
+      <option value="DISCOVERED">Discovered</option>
+      <option value="SCORED">Scored</option>
+      <option value="QUEUED">Queued</option>
+      <option value="REJECTED">Rejected</option>
+      <option value="FILLED">Filled</option>
+      <option value="APPLIED">Applied</option>
+      <option value="FAILED">Failed</option>
+      <option value="SKIPPED">Skipped</option>
+    </select>
+    <a id="export-csv" href="/api/jobs/export.csv">Download CSV</a>
+    <a id="export-json" href="/api/jobs/export.json">Download JSON</a>
+  </div>
+  <p id="message" role="status" aria-live="polite"></p>
+  <section id="prefill-audit" aria-label="Last prefill summary" hidden></section>
+  <main id="jobs" aria-label="Saved jobs"></main>
+  <script>
+    const jobsRoot = document.querySelector("#jobs");
+    const message = document.querySelector("#message");
+    const statusFilter = document.querySelector("#status-filter");
+    const exportCsv = document.querySelector("#export-csv");
+    const exportJson = document.querySelector("#export-json");
+    const fetchButton = document.querySelector("#fetch-sources-btn");
+    const pollIntervalSelect = document.querySelector("#poll-interval");
+    const fetchSummary = document.querySelector("#fetch-summary");
+    const prefillAudit = document.querySelector("#prefill-audit");
+    const tabButtons = Array.from(document.querySelectorAll(".tab-btn"));
+    let pollTimerId = null;
+    const transitions = {
+      DISCOVERED: ["SCORED", "FAILED", "SKIPPED"],
+      SCORED: ["QUEUED", "REJECTED", "FAILED"],
+      QUEUED: ["FAILED", "SKIPPED"],
+      REJECTED: [],
+      FILLED: ["APPLIED", "FAILED"],
+      APPLIED: [],
+      FAILED: ["DISCOVERED", "SKIPPED"],
+      SKIPPED: []
+    };
+
+    function syncStatusSelection(value) {
+      statusFilter.value = value;
+      for (const tab of tabButtons) {
+        tab.classList.toggle("active", tab.dataset.status === value);
+      }
+      const suffix = value ? `?status=${encodeURIComponent(value)}` : "";
+      exportCsv.href = `/api/jobs/export.csv${suffix}`;
+      exportJson.href = `/api/jobs/export.json${suffix}`;
+      refresh();
+    }
+
+    statusFilter.addEventListener("change", () => {
+      syncStatusSelection(statusFilter.value);
+    });
+
+    for (const tab of tabButtons) {
+      tab.addEventListener("click", () => {
+        syncStatusSelection(tab.dataset.status || "");
+      });
+    }
+
+    async function runFetchSources() {
+      await performAction(fetchButton, async () => {
+        fetchSummary.textContent = "Fetching configured boards and scoring...";
+        const result = await request("/api/sources/fetch", { method: "POST" });
+        const summaryParts = [
+          `Fetched: ${result.fetched}`,
+          `Duplicates: ${result.duplicates}`,
+          `Queued: ${result.queued}`,
+          `Rejected: ${result.rejected}`,
+        ];
+        const errorCount = (result.board_errors || []).length + (result.scoring_errors || []).length;
+        if (errorCount > 0) {
+          summaryParts.push(`Errors: ${errorCount}`);
+        }
+        const summaryText = summaryParts.join(" · ");
+        fetchSummary.textContent = summaryText;
+        const allErrors = [...(result.board_errors || []), ...(result.scoring_errors || [])];
+        message.textContent = allErrors.length > 0
+          ? `${summaryText} (${allErrors.join(" | ")})`
+          : summaryText;
+        await refresh();
+      });
+    }
+
+    fetchButton.addEventListener("click", runFetchSources);
+
+    pollIntervalSelect.addEventListener("change", () => {
+      if (pollTimerId !== null) {
+        window.clearInterval(pollTimerId);
+        pollTimerId = null;
+      }
+      const ms = Number(pollIntervalSelect.value);
+      if (ms > 0) {
+        pollTimerId = window.setInterval(() => {
+          if (!fetchButton.disabled) runFetchSources();
+        }, ms);
+      }
+    });
+
+    document.querySelector("#job-form").addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const form = event.currentTarget;
+      const values = Object.fromEntries(new FormData(form).entries());
+      const job = {
+        job_url: values.job_url,
+        company_name: values.company_name,
+        job_title: values.job_title,
+        job_description: values.job_description,
+        location: values.location || null,
+        work_mode: values.work_mode || null,
+        salary_info: values.salary_info || null
+      };
+      const button = form.querySelector("button[type=submit]");
+      await performAction(button, async () => {
+        const created = await request("/api/jobs", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(job)
+        });
+        const result = await request(`/api/jobs/${created.job.id}/score`, { method: "POST" });
+        message.textContent =
+          `Scored ${result.job.job_title}: ${result.job.fit_score}/100, ${result.job.status}.`;
+        form.reset();
+        await refresh();
+      });
+    });
+
+    async function request(path, options) {
+      const response = await fetch(path, options);
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.error || `Request failed (${response.status}).`);
+      return result;
+    }
+
+    function text(tag, value, className) {
+      const element = document.createElement(tag);
+      element.textContent = value ?? "";
+      if (className) element.className = className;
+      return element;
+    }
+
+    async function refreshSummary() {
+      const summary = await request("/api/summary");
+      document.querySelector("#total-jobs").textContent = summary.total;
+      document.querySelector("#average-score").textContent =
+        summary.average_fit_score === null ? "-" : `${summary.average_fit_score}/100`;
+      document.querySelector("#queued-count").textContent = summary.by_status.QUEUED;
+      document.querySelector("#filled-count").textContent = summary.by_status.FILLED;
+      document.querySelector("#applied-count").textContent = summary.by_status.APPLIED;
+    }
+
+    async function refresh() {
+      try {
+        const [, { jobs }] = await Promise.all([
+          refreshSummary(),
+          request("/api/jobs"),
+        ]);
+        const visibleJobs = (statusFilter.value
+          ? jobs.filter((job) => job.status === statusFilter.value)
+          : jobs
+        ).slice();
+        if (statusFilter.value === "QUEUED") {
+          visibleJobs.sort((a, b) => (b.fit_score ?? -1) - (a.fit_score ?? -1));
+        }
+        jobsRoot.replaceChildren();
+        if (visibleJobs.length === 0) {
+          jobsRoot.append(text("p", "No jobs match this view yet.", "empty"));
+          return;
+        }
+
+        for (const job of visibleJobs) {
+          const card = document.createElement("article");
+          card.append(text("h2", job.job_title));
+          card.append(text(
+            "p",
+            `${job.company_name} · ${job.location || "Location not specified"} · ${job.status}`,
+            "job-meta"
+          ));
+
+          const link = document.createElement("a");
+          link.href = job.job_url;
+          link.target = "_blank";
+          link.rel = "noopener noreferrer";
+          link.textContent = "View job listing";
+          card.append(link);
+
+          if (job.fit_score !== null) card.append(text("p", `Fit score: ${job.fit_score}/100`));
+          if (job.matching_skills.length > 0) {
+            card.append(text("p", `Matching skills: ${job.matching_skills.join(", ")}`));
+          }
+          if (job.missing_skills.length > 0) {
+            card.append(text("p", `Missing skills: ${job.missing_skills.join(", ")}`));
+          }
+          if (job.preference_mismatches.length > 0) {
+            card.append(text(
+              "p",
+              `Preference notes: ${job.preference_mismatches.join("; ")}`
+            ));
+          }
+          if (job.tailored_cover_note) {
+            card.append(text("p", `Grounded cover note: ${job.tailored_cover_note}`));
+          }
+          const description = document.createElement("details");
+          description.append(text("summary", "Job description"));
+          description.append(text("p", job.job_description));
+          card.append(description);
+
+          const actions = document.createElement("div");
+          actions.className = "job-actions";
+          const status = document.createElement("select");
+          status.setAttribute("aria-label", `Status for ${job.job_title} at ${job.company_name}`);
+          for (const value of [job.status, ...(transitions[job.status] || [])]) {
+            const option = document.createElement("option");
+            option.value = value;
+            option.textContent = value.replaceAll("_", " ");
+            status.append(option);
+          }
+          const save = document.createElement("button");
+          save.textContent = "Save status";
+          save.disabled = true;
+          status.addEventListener("change", () => { save.disabled = status.value === job.status; });
+          save.addEventListener("click", async () => {
+            let submissionConfirmed = false;
+            if (status.value === "APPLIED") {
+              submissionConfirmed = window.confirm(
+                "Have you personally reviewed and submitted this application? Click OK only if it was submitted."
+              );
+              if (!submissionConfirmed) {
+                message.textContent = "Status unchanged. Confirm only after personally submitting the application.";
+                return;
+              }
+            }
+            await performAction(save, async () => {
+              await request(`/api/jobs/${job.id}/status`, {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ status: status.value, submission_confirmed: submissionConfirmed })
+              });
+              message.textContent = "Job status updated.";
+              await refresh();
+            });
+          });
+          actions.append(status, save);
+
+          if (job.status === "DISCOVERED") {
+            const score = document.createElement("button");
+            score.textContent = "Score job";
+            score.addEventListener("click", async () => {
+              await performAction(score, async () => {
+                const result = await request(`/api/jobs/${job.id}/score`, { method: "POST" });
+                message.textContent = `Scored ${result.job.job_title}: ${result.job.fit_score}/100, ${result.job.status}.`;
+                await refresh();
+              });
+            });
+            actions.append(score);
+          }
+          if (job.status === "QUEUED") {
+            const prefill = document.createElement("button");
+            prefill.textContent = "Open application and prefill";
+            prefill.addEventListener("click", async () => {
+              message.textContent = "A visible browser will open. Navigate to the application form and confirm in the terminal before filling.";
+              await performAction(prefill, async () => {
+                const result = await request(`/api/jobs/${job.id}/prefill`, { method: "POST" });
+                message.textContent = result.message ||
+                  "Form prefilled. Review it and submit manually if ready.";
+                renderPrefillAudit(result.prefill_report);
+                await refresh();
+              });
+            });
+            const skipBtn = document.createElement("button");
+            skipBtn.textContent = "Reject/Skip";
+            skipBtn.addEventListener("click", async () => {
+              await performAction(skipBtn, async () => {
+                await request(`/api/jobs/${job.id}/status`, {
+                  method: "POST",
+                  headers: { "Content-Type": "application/json" },
+                  body: JSON.stringify({ status: "SKIPPED", submission_confirmed: false })
+                });
+                message.textContent = `Skipped ${job.job_title}.`;
+                await refresh();
+              });
+            });
+            actions.append(prefill, skipBtn);
+          }
+          if (job.status === "FILLED") {
+            const markApplied = document.createElement("button");
+            markApplied.textContent = "Mark Applied";
+            markApplied.addEventListener("click", async () => {
+              const confirmed = window.confirm(
+                "Have you personally reviewed and submitted this application? Click OK only if it was submitted."
+              );
+              if (!confirmed) {
+                message.textContent = "Status unchanged. Confirm only after personally submitting the application.";
+                return;
+              }
+              await performAction(markApplied, async () => {
+                await request(`/api/jobs/${job.id}/status`, {
+                  method: "POST",
+                  headers: { "Content-Type": "application/json" },
+                  body: JSON.stringify({ status: "APPLIED", submission_confirmed: true })
+                });
+                message.textContent = `Marked ${job.job_title} as APPLIED.`;
+                await refresh();
+              });
+            });
+            actions.append(markApplied);
+          }
+          card.append(actions);
+          jobsRoot.append(card);
+        }
+      } catch (error) {
+        message.textContent = error.message;
+      }
+    }
+
+    function renderPrefillAudit(report) {
+      if (!report) {
+        prefillAudit.hidden = true;
+        prefillAudit.replaceChildren();
+        return;
+      }
+      prefillAudit.hidden = false;
+      prefillAudit.replaceChildren(
+        text("strong", "Prefill Field Summary"),
+        text("p", `Filled (${report.filled_fields.length}): ${report.filled_fields.join(", ") || "none"}`),
+        text("p", `Skipped / Unmatched (${report.skipped_fields.length}): ${report.skipped_fields.join(", ") || "none"}`)
+      );
+      if (report.details && report.details.length > 0) {
+        prefillAudit.append(text("p", `Notes: ${report.details.join(" | ")}`, "muted"));
+      }
+    }
+
+    async function performAction(button, action) {
+      button.disabled = true;
+      try {
+        await action();
+      } catch (error) {
+        message.textContent = error.message;
+      } finally {
+        button.disabled = false;
+      }
+    }
+
+    refresh();
+  </script>
+</body>
+</html>

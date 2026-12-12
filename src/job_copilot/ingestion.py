@@ -6,16 +6,20 @@ import argparse
 import json
 import re
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from html.parser import HTMLParser
+from pathlib import Path
 from typing import Any
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote
 from urllib.request import Request, urlopen
 
-from pydantic import ValidationError
+from pydantic import AliasChoices, BaseModel, ConfigDict, Field, ValidationError
 
-from job_copilot.jobs import JobCreate, JobRepository
+from job_copilot.config import Settings
+from job_copilot.jobs import JobCreate, JobRepository, JobStatus
+from job_copilot.matcher import score_discovered_jobs
+from job_copilot.profile import Profile
 
 
 class JobSourceError(Exception):
@@ -27,6 +31,65 @@ class IngestionResult:
     discovered: int
     added: int
     skipped_duplicates: int
+
+
+@dataclass(frozen=True)
+class FetchAndScoreResult:
+    fetched: int
+    added: int
+    duplicates: int
+    queued: int
+    rejected: int
+    board_errors: list[str] = field(default_factory=list)
+    scoring_errors: list[str] = field(default_factory=list)
+
+
+class GreenhouseSource(BaseModel):
+    model_config = ConfigDict(extra="forbid", populate_by_name=True)
+
+    company_name: str = Field(
+        min_length=1,
+        validation_alias=AliasChoices("company_name", "company"),
+    )
+    board_token: str = Field(
+        min_length=1,
+        validation_alias=AliasChoices("board_token", "token"),
+    )
+
+
+class LeverSource(BaseModel):
+    model_config = ConfigDict(extra="forbid", populate_by_name=True)
+
+    company_name: str = Field(
+        min_length=1,
+        validation_alias=AliasChoices("company_name", "company"),
+    )
+    site: str = Field(
+        min_length=1,
+        validation_alias=AliasChoices("site", "company_handle", "handle"),
+    )
+
+
+class JobSourcesConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    greenhouse: list[GreenhouseSource] = Field(default_factory=list)
+    lever: list[LeverSource] = Field(default_factory=list)
+
+
+def load_sources(path: Path) -> JobSourcesConfig:
+    """Load and validate configured Greenhouse and Lever job sources."""
+
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError as error:
+        raise FileNotFoundError(
+            f"Sources file was not found: {path}. Copy sources.example.json to sources.json first."
+        ) from error
+    except json.JSONDecodeError as error:
+        raise ValueError(f"Sources file is not valid JSON: {path}") from error
+
+    return JobSourcesConfig.model_validate(data)
 
 
 class _HTMLTextParser(HTMLParser):
@@ -77,6 +140,56 @@ def _required_text(record: dict[str, Any], key: str, source: str) -> str:
     return value.strip()
 
 
+def _greenhouse_salary(record: dict[str, Any]) -> str | None:
+    ranges = record.get("pay_input_ranges")
+    if not isinstance(ranges, list):
+        return None
+    for entry in ranges:
+        if not isinstance(entry, dict):
+            continue
+        currency = str(entry.get("currency_type") or "").strip()
+        min_cents = entry.get("min_cents")
+        max_cents = entry.get("max_cents")
+        if isinstance(min_cents, (int, float)) or isinstance(max_cents, (int, float)):
+            low = round(min_cents / 100) if isinstance(min_cents, (int, float)) else None
+            high = round(max_cents / 100) if isinstance(max_cents, (int, float)) else None
+            bounds = "-".join(str(v) for v in (low, high) if v is not None)
+            if bounds:
+                return f"{currency} {bounds} per year".strip()
+    return None
+
+
+def _lever_salary(record: dict[str, Any]) -> str | None:
+    salary_range = record.get("salaryRange")
+    if not isinstance(salary_range, dict):
+        return None
+    low = salary_range.get("min")
+    high = salary_range.get("max")
+    if not isinstance(low, (int, float)) and not isinstance(high, (int, float)):
+        return None
+    currency = str(salary_range.get("currency") or "").strip()
+    interval = str(salary_range.get("interval") or "").strip()
+    bounds = "-".join(str(round(v)) for v in (low, high) if isinstance(v, (int, float)))
+    if not bounds:
+        return None
+    parts = [part for part in (currency, bounds, interval) if part]
+    return " ".join(parts)
+
+
+def _lever_work_mode(record: dict[str, Any]) -> str | None:
+    workplace = record.get("workplaceType")
+    if not isinstance(workplace, str):
+        return None
+    normalized = workplace.strip().casefold()
+    if normalized == "remote":
+        return "Remote"
+    if normalized == "hybrid":
+        return "Hybrid"
+    if normalized in {"onsite", "on-site"}:
+        return "On-site"
+    return None
+
+
 def fetch_greenhouse_jobs(
     board_token: str, company_name: str, timeout: float = 15
 ) -> list[JobCreate]:
@@ -101,7 +214,8 @@ def fetch_greenhouse_jobs(
                 company=company_name.strip(),
                 url=_required_text(record, "absolute_url", "Greenhouse"),
                 description=_html_to_text(content),
-                location=location_name.strip() if isinstance(location_name, str) else None,
+                location=location_name.strip() if isinstance(location_name, str) and location_name.strip() else None,
+                salary_info=_greenhouse_salary(record),
             )
         )
     return jobs
@@ -142,10 +256,82 @@ def fetch_lever_jobs(
                 company=company_name.strip(),
                 url=_required_text(record, "hostedUrl", "Lever"),
                 description=description.strip(),
-                location=location.strip() if isinstance(location, str) else None,
+                location=location.strip() if isinstance(location, str) and location.strip() else None,
+                work_mode=_lever_work_mode(record),
+                salary_info=_lever_salary(record),
             )
         )
     return jobs
+
+
+def fetch_from_sources(
+    sources: JobSourcesConfig,
+    timeout: float = 15,
+) -> tuple[list[JobCreate], list[str]]:
+    """Fetch listings from all configured boards, isolating per-board errors."""
+
+    all_jobs: list[JobCreate] = []
+    board_errors: list[str] = []
+
+    for gh in sources.greenhouse:
+        try:
+            all_jobs.extend(
+                fetch_greenhouse_jobs(gh.board_token, gh.company_name, timeout=timeout)
+            )
+        except (JobSourceError, ValidationError, ValueError) as error:
+            board_errors.append(
+                f"Greenhouse ({gh.company_name} / {gh.board_token}): {error}"
+            )
+
+    for lever in sources.lever:
+        try:
+            all_jobs.extend(
+                fetch_lever_jobs(lever.site, lever.company_name, timeout=timeout)
+            )
+        except (JobSourceError, ValidationError, ValueError) as error:
+            board_errors.append(
+                f"Lever ({lever.company_name} / {lever.site}): {error}"
+            )
+
+    return all_jobs, board_errors
+
+
+def fetch_and_score_sources(
+    sources_path: Path,
+    profile: Profile,
+    repository: JobRepository,
+    *,
+    timeout: float = 15,
+    minimum_score: int | None = None,
+    settings: Settings | None = None,
+) -> FetchAndScoreResult:
+    """Fetch configured boards, store new DISCOVERED jobs, and score them via Ollama."""
+
+    sources = load_sources(sources_path)
+    fetched_jobs, board_errors = fetch_from_sources(sources, timeout=timeout)
+    ingestion_result = ingest_jobs(fetched_jobs, repository)
+
+    scored_results, scoring_errors = score_discovered_jobs(
+        profile,
+        repository,
+        minimum_score=minimum_score,
+        settings=settings,
+    )
+    queued = sum(1 for job, _ in scored_results if job.status == JobStatus.QUEUED)
+    rejected = sum(1 for job, _ in scored_results if job.status == JobStatus.REJECTED)
+    formatted_scoring_errors = [
+        f"Job {job_id}: {message}" for job_id, message in scoring_errors
+    ]
+
+    return FetchAndScoreResult(
+        fetched=ingestion_result.discovered,
+        added=ingestion_result.added,
+        duplicates=ingestion_result.skipped_duplicates,
+        queued=queued,
+        rejected=rejected,
+        board_errors=board_errors,
+        scoring_errors=formatted_scoring_errors,
+    )
 
 
 def ingest_jobs(

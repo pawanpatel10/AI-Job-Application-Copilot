@@ -3,7 +3,7 @@ from pathlib import Path
 
 import pytest
 
-from job_copilot.jobs import JobCreate, JobRepository
+from job_copilot.jobs import JobCreate, JobRepository, JobStatus
 from job_copilot.profile import Profile
 from job_copilot.scoring import score_job, score_pending_jobs
 
@@ -65,6 +65,7 @@ def test_score_is_persisted_for_pending_jobs(tmp_path) -> None:
     assert len(results) == 1
     assert stored.fit_score == 100
     assert stored.missing_skills == []
+    assert stored.status == JobStatus.QUEUED
 
 
 @pytest.mark.parametrize("minimum_score", [-1, 101])

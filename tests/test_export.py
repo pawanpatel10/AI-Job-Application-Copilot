@@ -36,12 +36,22 @@ def test_export_jobs_to_csv(tmp_path) -> None:
     assert rows[0]["title"] == "Software Engineer"
     assert rows[0]["fit_score"] == "90"
     assert rows[0]["missing_skills"] == "Docker"
-    assert rows[0]["status"] == "PENDING_REVIEW"
+    assert rows[0]["status"] == "DISCOVERED"
 
 
 def test_export_jobs_to_json_and_filter_status(tmp_path) -> None:
     repository = make_repository(tmp_path)
     pending = repository.list()[0]
+    repository.save_evaluation(
+        pending.id,
+        fit_score=90,
+        matching_skills=["Python"],
+        missing_skills=["Docker"],
+        tailored_summary="",
+        tailored_cover_note="",
+        should_apply=True,
+    )
+    repository.mark_filled(pending.id)
     repository.update_status(pending.id, JobStatus.APPLIED)
     output = tmp_path / "history.json"
 
