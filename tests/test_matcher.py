@@ -177,3 +177,44 @@ def test_format_ollama_error_and_cover_note_truncation(tmp_path, monkeypatch) ->
         long_profile, repository, job.id, settings=settings()
     )
     assert len(result.tailored_cover_note) == 800
+
+
+def test_india_lpa_salary_and_city_aliases(tmp_path, monkeypatch) -> None:
+    fake_agent(monkeypatch, score=90)
+    repository = JobRepository(tmp_path / "jobs.db")
+    india_profile = load_profile().model_copy(
+        update={
+            "preferred_locations": ["Bengaluru"],
+            "minimum_salary": 1_500_000,
+        }
+    )
+
+    matching_job = repository.add(
+        JobCreate(
+            job_url="https://jobs.example.com/in-1",
+            company_name="Example",
+            job_title="Software Engineer",
+            job_description="Build Python and SQL services.",
+            location="Bangalore, India",
+            work_mode="Remote",
+            salary_info="18-24 LPA",
+        )
+    )
+    low_ctc_job = repository.add(
+        JobCreate(
+            job_url="https://jobs.example.com/in-2",
+            company_name="Example",
+            job_title="Software Engineer",
+            job_description="Build Python and SQL services.",
+            location="Bengaluru",
+            work_mode="Remote",
+            salary_info="10 LPA",
+        )
+    )
+
+    updated_ok, _ = score_one_job(india_profile, repository, matching_job.id, settings=settings())
+    updated_low, eval_low = score_one_job(india_profile, repository, low_ctc_job.id, settings=settings())
+
+    assert updated_ok.status == JobStatus.QUEUED
+    assert updated_low.status == JobStatus.REJECTED
+    assert "minimum" in eval_low.preference_mismatches[0].casefold()

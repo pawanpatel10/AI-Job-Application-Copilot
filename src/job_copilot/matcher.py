@@ -214,6 +214,34 @@ def _finalize_evaluation(
     return FitEvaluation.model_validate(result)
 
 
+_INDIA_LOCATION_ALIASES: dict[str, tuple[str, ...]] = {
+    "bengaluru": ("bengaluru", "bangalore"),
+    "bangalore": ("bengaluru", "bangalore"),
+    "delhi ncr": ("delhi", "ncr", "gurugram", "gurgaon", "noida", "new delhi"),
+    "delhi": ("delhi", "ncr", "gurugram", "gurgaon", "noida", "new delhi"),
+    "gurugram": ("gurugram", "gurgaon", "delhi ncr", "ncr"),
+    "gurgaon": ("gurugram", "gurgaon", "delhi ncr", "ncr"),
+    "mumbai": ("mumbai", "navi mumbai", "thane"),
+    "remote - india": ("india", "remote"),
+    "remote (india)": ("india", "remote"),
+}
+
+
+def _location_matches(preferred: str, job_location: str) -> bool:
+    pref_cf = preferred.strip().casefold()
+    loc_cf = job_location.casefold()
+    if not pref_cf:
+        return True
+    if pref_cf in loc_cf:
+        return True
+    aliases = _INDIA_LOCATION_ALIASES.get(pref_cf)
+    if aliases:
+        if pref_cf in {"remote - india", "remote (india)"}:
+            return "india" in loc_cf or "remote" in loc_cf
+        return any(alias in loc_cf for alias in aliases)
+    return False
+
+
 def _preference_mismatches(profile: Profile, job: Job) -> list[str]:
     mismatches: list[str] = []
     title_words = set(re.findall(r"\w+", job.job_title.casefold()))
@@ -233,8 +261,10 @@ def _preference_mismatches(profile: Profile, job: Job) -> list[str]:
         mismatches.append(f"Work mode '{job.work_mode}' is not preferred.")
 
     if profile.preferred_locations and job.location:
-        location = job.location.casefold()
-        if not any(place.casefold() in location for place in profile.preferred_locations):
+        if not any(
+            _location_matches(place, job.location)
+            for place in profile.preferred_locations
+        ):
             mismatches.append(f"Location '{job.location}' is not preferred.")
 
     if profile.minimum_salary is not None and job.salary_info:
@@ -246,15 +276,25 @@ def _preference_mismatches(profile: Profile, job: Job) -> list[str]:
 
 def _annual_salary_floor(salary_info: str) -> int | None:
     normalized = salary_info.casefold()
-    if not any(marker in normalized for marker in ("year", "annual", "/yr", "per annum")):
+    is_lpa = any(marker in normalized for marker in ("lpa", "lakh", "lakhs", "lac"))
+    is_annual = is_lpa or any(
+        marker in normalized
+        for marker in ("year", "annual", "/yr", "per annum", "ctc")
+    )
+    if not is_annual:
         return None
-    values = re.findall(r"(\d[\d,]*(?:\.\d+)?)\s*(k)?", normalized)
+    values = re.findall(r"(\d[\d,]*(?:\.\d+)?)\s*(k|lpa|lakhs?|lac)?", normalized)
     if not values:
         return None
     parsed = []
-    for number, thousands in values:
+    for number, suffix in values:
         amount = float(number.replace(",", ""))
-        parsed.append(round(amount * 1000) if thousands else round(amount))
+        if suffix in {"lpa", "lakh", "lakhs", "lac"} or (is_lpa and not suffix and amount < 1000):
+            parsed.append(round(amount * 100_000))
+        elif suffix == "k":
+            parsed.append(round(amount * 1000))
+        else:
+            parsed.append(round(amount))
     return min(parsed)
 
 

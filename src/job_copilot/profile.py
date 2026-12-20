@@ -20,7 +20,10 @@ class ScreeningAnswers(BaseModel):
     notice_period: str = Field(min_length=1)
     years_experience: str | None = None
     requires_sponsorship: bool | None = None
+    current_ctc: str | None = None
+    expected_ctc: str | None = None
     core_stack: list[str] = Field(default_factory=list)
+    custom_answers: dict[str, str] = Field(default_factory=dict)
 
 
 class Profile(BaseModel):

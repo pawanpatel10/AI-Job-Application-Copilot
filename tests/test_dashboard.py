@@ -117,6 +117,24 @@ def test_dashboard_lists_saved_jobs(dashboard) -> None:
     assert result["jobs"][0]["status"] == JobStatus.DISCOVERED.value
 
 
+def test_dashboard_formats_html_job_descriptions(dashboard) -> None:
+    repository, _profile_path, base_url, _prefill_calls = dashboard
+    job = repository.add(
+        JobCreate(
+            title="Software Engineer",
+            company="Example Company",
+            url="https://jobs.example.com/html-description",
+            description="<div><p>Build services.</p><ul><li>Own projects</li></ul></div>",
+        )
+    )
+
+    with urlopen(f"{base_url}/api/jobs") as response:
+        result = json.load(response)
+
+    listed_job = next(item for item in result["jobs"] if item["id"] == job.id)
+    assert listed_job["job_description"] == "Build services.\n\n- Own projects"
+
+
 def test_dashboard_displays_persisted_preference_notes(dashboard) -> None:
     repository, _profile_path, base_url, _prefill_calls = dashboard
     job = add_job(repository)
@@ -130,10 +148,12 @@ def test_dashboard_displays_persisted_preference_notes(dashboard) -> None:
         browser = playwright.chromium.launch(headless=True)
         try:
             page = browser.new_page()
-            page.goto(base_url)
-            assert page.get_by_text(
+            page.goto(f"{base_url}/jobs")
+            note = page.get_by_text(
                 "Preference notes: Work mode 'On-site' is not preferred."
-            ).is_visible()
+            )
+            note.wait_for()
+            assert note.is_visible()
         finally:
             browser.close()
 
@@ -306,7 +326,7 @@ def test_dashboard_filters_by_status(dashboard) -> None:
         browser = playwright.chromium.launch(headless=True)
         try:
             page = browser.new_page()
-            page.goto(base_url)
+            page.goto(f"{base_url}/jobs")
             page.get_by_text(pending.title, exact=True).wait_for()
             page.get_by_label("Filter jobs by status").select_option("FILLED")
 
@@ -326,7 +346,7 @@ def test_dashboard_requires_confirmation_before_applied(dashboard) -> None:
         browser = playwright.chromium.launch(headless=True)
         try:
             page = browser.new_page()
-            page.goto(base_url)
+            page.goto(f"{base_url}/jobs")
             page.get_by_text(job.title, exact=True).wait_for()
             page.get_by_label(
                 f"Status for {job.title} at {job.company}"
@@ -378,7 +398,6 @@ def test_dashboard_fetch_sources_endpoint_and_queued_sort(tmp_path) -> None:
 
     repository = JobRepository(tmp_path / "jobs.db")
     profile_path = tmp_path / "profile.json"
-    profile_path.write_text("{}", encoding="utf-8")
     sources_path = tmp_path / "sources.json"
     sources_path.write_text('{"greenhouse": [], "lever": []}', encoding="utf-8")
 
@@ -428,7 +447,8 @@ def test_dashboard_fetch_sources_endpoint_and_queued_sort(tmp_path) -> None:
             browser = playwright.chromium.launch(headless=True)
             try:
                 page = browser.new_page()
-                page.goto(base_url)
+                page.goto(f"{base_url}/jobs")
+                page.get_by_text("Higher Match Role", exact=True).wait_for()
                 page.get_by_role("tab", name="Queued").click()
                 titles = page.locator("#jobs article h2").all_inner_texts()
                 assert titles == ["Higher Match Role", "Lower Match Role"]
@@ -436,8 +456,333 @@ def test_dashboard_fetch_sources_endpoint_and_queued_sort(tmp_path) -> None:
                 page.get_by_role("button", name="Fetch & Score New Jobs").click()
                 page.locator("#fetch-summary").get_by_text("Fetched: 5").wait_for()
                 assert "Queued: 1" in page.locator("#fetch-summary").inner_text()
+
+                page.get_by_role("link", name="Profile & Resume").click()
+                page.get_by_role("button", name="Hyderabad").click()
+                page.locator("#preferences-form input[name='full_name']").fill("Aarav Sharma")
+                page.locator("#preferences-form input[name='email']").fill("aarav@example.in")
+                page.locator("#preferences-form input[name='phone']").fill("+91 98765 43210")
+                page.get_by_role("button", name="Save Preferences & Fetch India Jobs").click()
+                page.locator("#fetch-summary").get_by_text("Fetched: 5").wait_for()
+                assert json.loads(profile_path.read_text(encoding="utf-8"))["full_name"] == "Aarav Sharma"
+
+                page.get_by_label("Search jobs").fill("Higher Match")
+                page.get_by_text("Lower Match Role", exact=True).wait_for(state="detached")
+                assert page.get_by_text("Higher Match Role", exact=True).is_visible()
+
+                page.get_by_label("Choose color theme").select_option("india")
+                assert page.evaluate("document.documentElement.getAttribute('data-theme')") == "india"
             finally:
                 browser.close()
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join()
+
+
+def test_retry_failed_ollama_status_and_prefill_session_endpoints(tmp_path) -> None:
+    from pathlib import Path
+    from job_copilot.browser_prefill import PrefillSessionManager
+
+    repository = JobRepository(tmp_path / "jobs.db")
+    profile_path = tmp_path / "profile.json"
+    profile_path.write_text(
+        (Path(__file__).parents[1] / "profile.example.json").read_text(encoding="utf-8"),
+        encoding="utf-8",
+    )
+    failed_job = repository.add(
+        JobCreate(
+            title="Failed Role",
+            company="Acme",
+            url="https://jobs.example.com/fail",
+            description="Python role.",
+        )
+    )
+    repository.update_status(failed_job.id, JobStatus.FAILED)
+
+    manager = PrefillSessionManager(headless=True)
+    server = create_dashboard_server(
+        repository,
+        profile_path,
+        port=0,
+        session_manager=manager,
+    )
+    thread = threading.Thread(target=server.serve_forever)
+    thread.start()
+    host, port = server.server_address[:2]
+    base_url = f"http://{host}:{port}"
+    try:
+        with urlopen(f"{base_url}/api/ollama/status") as response:
+            ollama = json.load(response)
+        assert "online" in ollama
+
+        with post_json(f"{base_url}/api/jobs/retry-failed", {}) as response:
+            retried = json.load(response)
+        assert retried["retried"] == 1
+        assert repository.get(failed_job.id).status == JobStatus.DISCOVERED
+
+        with post_json(
+            f"{base_url}/api/settings",
+            {"ollama_model": "llama3.2", "minimum_fit_score": 82},
+        ) as response:
+            updated_settings = json.load(response)
+        assert updated_settings == {"ollama_model": "llama3.2", "minimum_fit_score": 82}
+
+        with pytest.raises(HTTPError) as bad_settings:
+            post_json(
+                f"{base_url}/api/settings",
+                {"ollama_model": "llama3.2", "minimum_fit_score": 150},
+            )
+        assert bad_settings.value.code == 400
+    finally:
+        manager.close_all()
+        server.shutdown()
+        server.server_close()
+        thread.join()
+
+
+def test_extension_api_health_lookup_status_and_cors(dashboard) -> None:
+    repository, _profile_path, base_url, _prefill_calls = dashboard
+    job = add_job(repository)
+
+    req_health = Request(
+        f"{base_url}/api/health",
+        headers={"Origin": "chrome-extension://abcdefghijklmnop"},
+    )
+    with urlopen(req_health) as response:
+        assert response.headers.get("Access-Control-Allow-Origin") == "chrome-extension://abcdefghijklmnop"
+        assert json.load(response)["status"] == "ok"
+
+    req_evil = Request(
+        f"{base_url}/api/health",
+        headers={"Origin": "https://evil.example.com"},
+    )
+    with urlopen(req_evil) as response:
+        assert response.headers.get("Access-Control-Allow-Origin") is None
+
+    with urlopen(
+        f"{base_url}/api/jobs/lookup?url={quote(str(job.job_url) + '?utm_source=test', safe='')}"
+    ) as response:
+        found = json.load(response)
+    assert found["found"] is True
+    assert found["job"]["id"] == job.id
+
+    with post_json(
+        f"{base_url}/api/jobs/status",
+        {"url": "https://jobs.example.com/visited", "title": "Visited Role", "status": "DISCOVERED"},
+    ) as response:
+        created = json.load(response)
+    assert created["created"] is True
+    assert created["job"]["status"] == "DISCOVERED"
+
+    with post_json(
+        f"{base_url}/api/jobs/status",
+        {"job_id": job.id, "status": "FILLED", "extension_prefilled": True},
+    ) as response:
+        filled = json.load(response)
+    assert filled["job"]["status"] == "FILLED"
+
+
+def test_extension_mv3_manifest_and_csp_hygiene() -> None:
+    from pathlib import Path
+
+    ext_dir = Path(__file__).parents[1] / "extension"
+    manifest = json.loads((ext_dir / "manifest.json").read_text(encoding="utf-8"))
+    assert manifest["manifest_version"] == 3
+    assert manifest["permissions"] == ["activeTab", "storage"]
+    assert manifest["host_permissions"] == ["http://127.0.0.1:*/*"]
+    assert (ext_dir / manifest["background"]["service_worker"]).is_file()
+    assert (ext_dir / manifest["action"]["default_popup"]).is_file()
+    popup_html = (ext_dir / "popup.html").read_text(encoding="utf-8")
+    assert '<script src="popup.js"></script>' in popup_html
+    assert "<script>" not in popup_html
+
+
+def test_extension_zip_download_and_resume_upload(dashboard, monkeypatch) -> None:
+    import base64
+    import io
+    import zipfile
+    from pathlib import Path
+
+    _repository, profile_path, base_url, _prefill_calls = dashboard
+
+    for route in ("/", "/jobs", "/applications", "/sources", "/profile", "/extension", "/settings"):
+        with urlopen(f"{base_url}{route}") as route_page:
+            assert route_page.status == 200
+
+    with urlopen(f"{base_url}/api/extension/download") as response:
+        assert response.headers.get("Content-Type") == "application/zip"
+        zip_bytes = response.read()
+
+    with zipfile.ZipFile(io.BytesIO(zip_bytes)) as zf:
+        names = set(zf.namelist())
+    assert "job-copilot-extension/manifest.json" in names
+    assert "job-copilot-extension/popup.js" in names
+    assert "job-copilot-extension/content.js" in names
+
+    monkeypatch.setattr(
+        "job_copilot.dashboard.extract_resume_text",
+        lambda path: "Python FastAPI Bengaluru 3 years experience",
+    )
+    fake_pdf = b"%PDF-1.4\n1 0 obj\n<<>>\nendobj\ntrailer\n<<>>\n%%EOF"
+    with post_json(
+        f"{base_url}/api/profile/resume-upload",
+        {
+            "filename": "my resume.pdf",
+            "content_base64": base64.b64encode(fake_pdf).decode("ascii"),
+        },
+    ) as response:
+        uploaded = json.load(response)
+
+    assert uploaded["ok"] is True
+    assert uploaded["resume_pdf_path"] == "my_resume.pdf"
+    assert (Path(profile_path).parent / "my_resume.pdf").is_file()
+    assert uploaded["char_count"] > 10
+
+
+def test_extension_content_script_prefills_spa_and_shadow_forms() -> None:
+    from pathlib import Path
+
+    ext_dir = Path(__file__).parents[1] / "extension"
+    content_js = (ext_dir / "content.js").read_text(encoding="utf-8")
+    profile = json.loads((Path(__file__).parents[1] / "profile.example.json").read_text(encoding="utf-8"))
+    profile["full_name"] = "Aarav Sharma"
+    profile["screening_answers"]["requires_sponsorship"] = False
+
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch(headless=True)
+        try:
+            page = browser.new_page()
+            page.set_content(
+                """
+                <form id="app-form">
+                  <input name="first_name" placeholder="First Name">
+                  <input name="last_name" placeholder="Last Name">
+                  <input name="email_address" type="email">
+                  <input name="phone_number" type="tel">
+                  <select name="notice_period">
+                    <option value="">Select</option>
+                    <option value="Replace with your answer">Replace with your answer</option>
+                  </select>
+                  <fieldset>
+                    <legend>Will you require sponsorship?</legend>
+                    <label><input type="radio" name="sponsorship" value="Yes"> Yes</label>
+                    <label><input type="radio" name="sponsorship" value="No"> No</label>
+                  </fieldset>
+                  <div id="shadow-host"></div>
+                </form>
+                <script>
+                  const host = document.getElementById("shadow-host");
+                  const shadow = host.attachShadow({ mode: "open" });
+                  shadow.innerHTML = '<label for="gh">GitHub</label><input id="gh">';
+                </script>
+                """
+            )
+            result = page.evaluate(
+                """({ code, profile }) => {
+                  let captured = null;
+                  window.chrome = {
+                    runtime: {
+                      onMessage: {
+                        addListener(fn) { captured = fn; }
+                      }
+                    }
+                  };
+                  eval(code);
+                  let response = null;
+                  captured({ type: "PREFILL_FORM", profile, coverNote: "" }, {}, (res) => { response = res; });
+                  return response;
+                }""",
+                {"code": content_js, "profile": profile},
+            )
+
+            assert result["ok"] is True
+            assert page.locator("input[name='first_name']").input_value() == "Aarav"
+            assert page.locator("input[name='last_name']").input_value() == "Sharma"
+            assert page.locator("input[name='email_address']").input_value() == profile["email"]
+            assert page.locator("input[name='phone_number']").input_value() == profile["phone"]
+            assert page.locator("select[name='notice_period']").input_value() == "Replace with your answer"
+            assert page.get_by_label("No", exact=True).is_checked() is True
+            assert page.locator("#shadow-host input").input_value() == profile["github_url"]
+        finally:
+            browser.close()
+
+
+def test_extension_learn_endpoint_and_capture_form_answers(tmp_path) -> None:
+    from pathlib import Path
+
+    ext_dir = Path(__file__).parents[1] / "extension"
+    content_js = (ext_dir / "content.js").read_text(encoding="utf-8")
+    profile_data = json.loads(
+        (Path(__file__).parents[1] / "profile.example.json").read_text(encoding="utf-8")
+    )
+    profile_data["full_name"] = "Aarav Sharma"
+
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch(headless=True)
+        try:
+            page = browser.new_page()
+            page.set_content(
+                """
+                <form>
+                  <label for="email">Email</label>
+                  <input id="email" type="email" value="you@example.com">
+                  <label for="phone">Phone</label>
+                  <input id="phone" type="tel" value="+91 99999 88888">
+                  <label for="qual">Highest qualification *</label>
+                  <input id="qual" value="B.Tech CS">
+                </form>
+                """
+            )
+            captured = page.evaluate(
+                """({ code, profile }) => {
+                  let listener = null;
+                  window.chrome = { runtime: { onMessage: { addListener(fn) { listener = fn; } } } };
+                  eval(code);
+                  let response = null;
+                  listener({ type: "CAPTURE_FORM_ANSWERS", profile }, {}, (res) => { response = res; });
+                  return response;
+                }""",
+                {"code": content_js, "profile": profile_data},
+            )
+        finally:
+            browser.close()
+
+    assert captured["ok"] is True
+    by_q = {item["question"]: item for item in captured["candidates"]}
+    assert "Email" not in by_q
+    assert by_q["Phone"]["is_update"] is True
+    assert by_q["Phone"]["field_key"] == "Phone"
+    assert by_q["Phone"]["answer"] == "+91 99999 88888"
+    assert by_q["Highest qualification"]["is_update"] is False
+    assert by_q["Highest qualification"]["field_key"] is None
+    assert by_q["Highest qualification"]["answer"] == "B.Tech CS"
+
+    repository = JobRepository(tmp_path / "jobs.db")
+    profile_path = tmp_path / "profile.json"
+    profile_path.write_text(json.dumps(profile_data), encoding="utf-8")
+    server = create_dashboard_server(repository, profile_path, port=0)
+    thread = threading.Thread(target=server.serve_forever)
+    thread.start()
+    host, port = server.server_address[:2]
+    base_url = f"http://{host}:{port}"
+    try:
+        with post_json(
+            f"{base_url}/api/profile/learn",
+            {
+                "updates": [
+                    {"field_key": "Phone", "question": "Phone", "answer": "+91 99999 88888"},
+                    {"field_key": None, "question": "Highest qualification", "answer": "B.Tech CS"},
+                ]
+            },
+        ) as response:
+            learned = json.load(response)
+
+        assert learned["ok"] is True
+        assert learned["learned_count"] == 2
+        saved = json.loads(profile_path.read_text(encoding="utf-8"))
+        assert saved["phone"] == "+91 99999 88888"
+        assert saved["screening_answers"]["custom_answers"]["Highest qualification"] == "B.Tech CS"
     finally:
         server.shutdown()
         server.server_close()

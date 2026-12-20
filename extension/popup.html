@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>AI Job Application Copilot</title>
+  <style>
+    body { font-family: system-ui, -apple-system, sans-serif; width: 340px; margin: 0; padding: 12px; background: #f8fafc; color: #0f172a; font-size: 13px; }
+    h1 { font-size: 15px; margin: 0 0 6px; }
+    .pill { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 600; border: 1px solid #cbd5e1; background: #fff; }
+    .pill.ok { background: #ecfdf5; border-color: #6ee7b7; color: #065f46; }
+    .pill.err { background: #fef2f2; border-color: #fca5a5; color: #991b1b; }
+    .card { background: #fff; border: 1px solid #e2e8f0; border-radius: 8px; padding: 10px; margin-top: 8px; }
+    .actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+    button { cursor: pointer; font: inherit; padding: 6px 10px; border-radius: 6px; border: 1px solid #cbd5e1; background: #fff; font-weight: 500; }
+    button.primary { background: #1d4ed8; border-color: #1d4ed8; color: #fff; font-weight: 600; }
+    button:disabled { opacity: 0.5; cursor: not-allowed; }
+    .muted { color: #475569; font-size: 12px; }
+    .audit p { margin: 4px 0; font-size: 12px; }
+  </style>
+</head>
+<body>
+  <div style="display:flex; justify-content:space-between; align-items:center;">
+    <h1>Job Copilot</h1>
+    <span id="health-pill" class="pill">Checking...</span>
+  </div>
+  <p id="resume-info" class="muted" style="margin:4px 0 0;"></p>
+
+  <div id="job-card" class="card">
+    <strong id="job-title">Checking current tab...</strong>
+    <p id="job-meta" class="muted" style="margin:4px 0;"></p>
+    <p id="job-skills" class="muted" style="margin:4px 0;"></p>
+  </div>
+
+  <div class="actions">
+    <button id="prefill-btn" type="button" class="primary" disabled>Prefill Current Form</button>
+    <button id="learn-btn" type="button" disabled>Learn Answers from Page</button>
+    <button id="mark-filled-btn" type="button" disabled>Mark Filled</button>
+    <button id="mark-applied-btn" type="button" disabled>Mark Applied</button>
+    <button id="save-tab-btn" type="button" hidden>Save Tab as Discovered</button>
+  </div>
+
+  <p id="status-msg" class="muted" style="margin-top:8px;"></p>
+
+  <div id="learn-box" class="card" hidden>
+    <strong>New / Updated Answers Found</strong>
+    <p class="muted" style="margin:4px 0;">Select answers to save to your local profile:</p>
+    <div id="learn-list" style="max-height:150px; overflow-y:auto; margin:6px 0;"></div>
+    <div class="actions" style="margin-top:6px;">
+      <button id="save-learned-btn" type="button" class="primary">Save Selected to Profile</button>
+      <button id="cancel-learned-btn" type="button">Dismiss</button>
+    </div>
+  </div>
+
+  <div id="audit-box" class="card audit" hidden>
+    <strong>Prefill Audit</strong>
+    <p id="audit-filled"></p>
+    <p id="audit-skipped"></p>
+    <p id="audit-sensitive"></p>
+  </div>
+
+  <script src="popup.js"></script>
+</body>
+</html>

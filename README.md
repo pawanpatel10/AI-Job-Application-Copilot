@@ -15,7 +15,7 @@ src/job_copilot/
   models.py              SQLAlchemy schema, DTOs, lifecycle, SQLite repository
   profile.py             Candidate validation and local resume PDF extraction
   matcher.py             Structured Pydantic-AI/Ollama fit evaluation
-  ingestion.py           Explicit Greenhouse and Lever public feed imports
+  ingestion.py           Greenhouse, Lever, Ashby, and Remotive feed imports
   autofill_agent.py      Human-confirmed browser autofill entry point
   browser_prefill.py     Playwright form handling and no-submit guardrail
   dashboard.py           Local HTTP API and dashboard server
@@ -58,13 +58,28 @@ not sent to a remote model provider.
 
 ## Discover and evaluate jobs
 
-The ingestion command imports jobs from one public Greenhouse board or Lever
-site that you explicitly select. It does not crawl arbitrary sites:
+The ingestion command imports jobs from a company-specific public ATS board,
+or from Remotive's public remote-jobs feed. It does not crawl arbitrary sites:
 
 ```powershell
 python -m job_copilot.ingestion greenhouse --board-token acme --company "Acme" --database jobs.sqlite3
 python -m job_copilot.ingestion lever --site acme --company "Acme" --database jobs.sqlite3
+python -m job_copilot.ingestion ashby --board-name acme --company "Acme" --database jobs.sqlite3
+python -m job_copilot.ingestion remotive --database jobs.sqlite3
 ```
+
+The dashboard's **Job Sources** page can manage Greenhouse, Lever, and Ashby
+boards and optionally enable Remotive. Remotive asks users to link to its
+listing and identify Remotive as the source; the dashboard labels those jobs
+and its API advises no more than four fetches per day. Remotive listings are
+remote-focused, may be delayed by 24 hours, and the optional India-only filter
+also applies to them.
+
+LinkedIn's documented job API is partner-oriented and does not provide this
+app with a public candidate job-search feed. No authorized direct listing API
+has been configured here for Naukri.com or Unstop. The app does not scrape
+restricted pages; add individual postings through the manual URL/description
+form, or use a separately authorized provider.
 
 Evaluate all `DISCOVERED` jobs with structured fit results:
 
@@ -87,8 +102,9 @@ python -m job_copilot.app --profile profile.json --database jobs.sqlite3
 Open the localhost URL printed in the terminal. The UI can accept a posting URL
 with its company, title, and pasted description, score discovered jobs, show
 ranked queued matches and skill gaps, and launch autofill for a queued job.
-It intentionally does not fetch arbitrary URLs from the server; for public
-Greenhouse/Lever feeds use the explicit ingestion commands above.
+It intentionally does not fetch arbitrary URLs from the server; configure
+supported feeds on the Job Sources page or use the explicit ingestion commands
+above.
 
 ## Human-reviewed autofill
 

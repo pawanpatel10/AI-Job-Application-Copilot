@@ -3,13 +3,16 @@
 from __future__ import annotations
 
 import argparse
+import queue
 import sys
+import threading
+import uuid
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable
+from typing import Any, Callable
 from urllib.parse import urlsplit
 
-from playwright.sync_api import BrowserContext, Error, Locator, Page, sync_playwright
+from playwright.sync_api import BrowserContext, Error, Frame, Locator, Page, sync_playwright
 from pydantic import ValidationError
 
 from job_copilot.profile import Profile, load_profile
@@ -38,7 +41,12 @@ class PrefillReport:
         }
 
 
-def prefill_application_form(page: Page, profile: Profile) -> PrefillReport:
+def prefill_application_form(
+    page: Page,
+    profile: Profile,
+    *,
+    cover_note: str | None = None,
+) -> PrefillReport:
     """Fill supported labeled fields without submitting the form."""
 
     first_name, separator, last_name = profile.full_name.partition(" ")
@@ -94,6 +102,26 @@ def prefill_application_form(page: Page, profile: Profile) -> PrefillReport:
             ("Core stack", "Technologies", "Technical skills"),
             ", ".join(profile.screening_answers.core_stack),
         ),
+        (
+            "Current CTC",
+            ("Current CTC", "Current salary", "Current compensation"),
+            profile.screening_answers.current_ctc or "",
+        ),
+        (
+            "Expected CTC",
+            ("Expected CTC", "Expected salary", "Desired salary", "Expected compensation"),
+            profile.screening_answers.expected_ctc or "",
+        ),
+        (
+            "Cover note",
+            ("Cover letter", "Cover Letter", "Cover note", "Why do you want to work here?"),
+            (cover_note or "").strip(),
+        ),
+        *(
+            (question.strip(), (question.strip(),), answer.strip())
+            for question, answer in profile.screening_answers.custom_answers.items()
+            if question.strip() and answer.strip()
+        ),
     )
     filled: list[str] = []
     skipped: list[str] = []
@@ -103,15 +131,16 @@ def prefill_application_form(page: Page, profile: Profile) -> PrefillReport:
         if value and _try_fill_radio_group(page, labels, value):
             filled.append(report_label)
             continue
-        locator = _find_labeled_control(
+        found = _find_labeled_control(
             page,
             labels,
             report_label,
             skipped,
             details,
         )
-        if locator is None:
+        if found is None:
             continue
+        scope, locator = found
         if not value:
             skipped.append(report_label)
             continue
@@ -147,7 +176,7 @@ def prefill_application_form(page: Page, profile: Profile) -> PrefillReport:
                 )
                 continue
             locator.fill(value)
-            options = page.get_by_role("option", name=value, exact=True)
+            options = scope.get_by_role("option", name=value, exact=True)
             if options.count() != 1 or not options.is_visible():
                 locator.fill("")
                 skipped.append(report_label)
@@ -174,26 +203,35 @@ def prefill_application_form(page: Page, profile: Profile) -> PrefillReport:
     return PrefillReport(tuple(filled), tuple(skipped), tuple(details))
 
 
+def _candidate_scopes(page: Page) -> list[Page | Frame]:
+    scopes: list[Page | Frame] = [page]
+    for frame in page.frames:
+        if frame is not page.main_frame and not frame.is_detached():
+            scopes.append(frame)
+    return scopes
+
+
 def _try_fill_radio_group(
     page: Page,
     labels: tuple[str, ...],
     value: str,
 ) -> bool:
-    for role in ("radiogroup", "group"):
-        for label in labels:
-            group = page.get_by_role(role, name=label, exact=True)
-            if group.count() != 1:
-                group = page.get_by_role(role, name=label, exact=False)
-            if group.count() != 1:
-                continue
-            option = group.get_by_label(value, exact=True)
-            if option.count() != 1:
-                option = group.get_by_label(value, exact=False)
-            if option.count() == 1:
-                input_type = option.get_attribute("type") or ""
-                if input_type == "radio" and option.is_visible() and option.is_enabled():
-                    option.check()
-                    return True
+    for scope in _candidate_scopes(page):
+        for role in ("radiogroup", "group"):
+            for label in labels:
+                group = scope.get_by_role(role, name=label, exact=True)
+                if group.count() != 1:
+                    group = scope.get_by_role(role, name=label, exact=False)
+                if group.count() != 1:
+                    continue
+                option = group.get_by_label(value, exact=True)
+                if option.count() != 1:
+                    option = group.get_by_label(value, exact=False)
+                if option.count() == 1:
+                    input_type = option.get_attribute("type") or ""
+                    if input_type == "radio" and option.is_visible() and option.is_enabled():
+                        option.check()
+                        return True
     return False
 
 
@@ -203,34 +241,35 @@ def _find_labeled_control(
     report_label: str,
     skipped: list[str],
     details: list[str],
-) -> Locator | None:
-    for label in labels:
-        candidate = page.get_by_label(label, exact=True)
-        count = candidate.count()
-        if count > 1:
-            skipped.append(report_label)
-            details.append(
-                f"{report_label}: accessible label '{label}' matches {count} controls."
-            )
-            return None
-        if count == 1:
-            return candidate
-
-    for label in labels:
-        # Avoid matching generic short aliases like "Name" against "Last Name *".
-        if label.casefold() == "name":
-            continue
-        candidate = page.get_by_label(label, exact=False)
-        if candidate.count() == 1:
-            return candidate
-
-    for exact in (True, False):
+) -> tuple[Page | Frame, Locator] | None:
+    for scope in _candidate_scopes(page):
         for label in labels:
-            if not exact and label.casefold() == "name":
+            candidate = scope.get_by_label(label, exact=True)
+            count = candidate.count()
+            if count > 1:
+                skipped.append(report_label)
+                details.append(
+                    f"{report_label}: accessible label '{label}' matches {count} controls."
+                )
+                return None
+            if count == 1:
+                return scope, candidate
+
+        for label in labels:
+            # Avoid matching generic short aliases like "Name" against "Last Name *".
+            if label.casefold() == "name":
                 continue
-            candidate = page.get_by_placeholder(label, exact=exact)
+            candidate = scope.get_by_label(label, exact=False)
             if candidate.count() == 1:
-                return candidate
+                return scope, candidate
+
+        for exact in (True, False):
+            for label in labels:
+                if not exact and label.casefold() == "name":
+                    continue
+                candidate = scope.get_by_placeholder(label, exact=exact)
+                if candidate.count() == 1:
+                    return scope, candidate
 
     skipped.append(report_label)
     return None
@@ -244,7 +283,7 @@ def _attach_resume(
     details: list[str],
 ) -> None:
     labels = ("Resume", "Resume/CV", "Resume / CV", "CV", "Upload resume", "Attach Resume")
-    locator = _find_labeled_control(
+    found = _find_labeled_control(
         page,
         labels,
         "Resume",
@@ -252,8 +291,9 @@ def _attach_resume(
         details,
     )
 
-    if locator is None:
+    if found is None:
         return
+    _scope, locator = found
     if profile.resume_pdf_path is None:
         skipped.append("Resume")
         details.append("Resume: no resume_pdf_path is configured in the profile.")
@@ -346,6 +386,166 @@ def run_job_prefill(
             return report
         finally:
             browser.close()
+
+
+class _PrefillSession:
+    """Owns a visible Playwright browser on its own thread for UI-driven confirmation."""
+
+    def __init__(self, job_id: int, job_url: str, *, headless: bool = False) -> None:
+        parsed_url = urlsplit(job_url)
+        if parsed_url.scheme not in {"http", "https"} or not parsed_url.netloc:
+            raise ValueError("The job URL must be an HTTP or HTTPS address.")
+        self.job_id = job_id
+        self.job_url = job_url
+        self._headless = headless
+        self._commands: queue.Queue[tuple[str, dict[str, Any], queue.Queue[tuple[bool, Any]]]] = queue.Queue()
+        self._ready: queue.Queue[tuple[bool, Any]] = queue.Queue()
+        self._thread = threading.Thread(target=self._run, daemon=True)
+        self._thread.start()
+        ok, payload = self._ready.get(timeout=30)
+        if not ok:
+            raise payload
+
+    def _run(self) -> None:
+        try:
+            with sync_playwright() as playwright:
+                browser = playwright.chromium.launch(headless=self._headless)
+                try:
+                    context = browser.new_context()
+                    page = context.new_page()
+                    page.goto(self.job_url, wait_until="domcontentloaded")
+                    self._ready.put((True, self._snapshot_tabs(context)))
+                    while True:
+                        cmd, kwargs, reply = self._commands.get()
+                        try:
+                            if cmd == "list_tabs":
+                                reply.put((True, self._snapshot_tabs(context)))
+                            elif cmd == "fill":
+                                pages = context.pages
+                                idx = kwargs["tab_index"]
+                                if not 0 <= idx < len(pages):
+                                    raise ValueError("Selected browser tab is no longer open.")
+                                target = pages[idx]
+                                report = prefill_application_form(
+                                    target,
+                                    kwargs["profile"],
+                                    cover_note=kwargs.get("cover_note"),
+                                )
+                                if not report.filled_fields:
+                                    skipped = ", ".join(report.skipped_fields) or "none identified"
+                                    raise ValueError(
+                                        "No supported fields were filled. "
+                                        f"Skipped fields: {skipped}. Review and complete the form manually."
+                                    )
+                                reply.put((True, report))
+                            elif cmd == "close":
+                                reply.put((True, None))
+                                break
+                        except Exception as error:
+                            reply.put((False, error))
+                finally:
+                    browser.close()
+        except Exception as error:
+            if self._ready.empty():
+                self._ready.put((False, error))
+
+    @staticmethod
+    def _snapshot_tabs(context: BrowserContext) -> list[dict[str, object]]:
+        tabs: list[dict[str, object]] = []
+        for index, page in enumerate(context.pages):
+            try:
+                title = page.title()
+            except Error:
+                title = ""
+            tabs.append({"index": index, "url": page.url, "title": title})
+        return tabs
+
+    def _call(self, cmd: str, **kwargs: Any) -> Any:
+        reply: queue.Queue[tuple[bool, Any]] = queue.Queue()
+        self._commands.put((cmd, kwargs, reply))
+        ok, payload = reply.get(timeout=60)
+        if not ok:
+            raise payload
+        return payload
+
+    def list_tabs(self) -> list[dict[str, object]]:
+        return self._call("list_tabs")
+
+    def fill(
+        self,
+        tab_index: int,
+        profile: Profile,
+        *,
+        cover_note: str | None = None,
+    ) -> PrefillReport:
+        return self._call(
+            "fill",
+            tab_index=tab_index,
+            profile=profile,
+            cover_note=cover_note,
+        )
+
+    def close(self) -> None:
+        if self._thread.is_alive():
+            try:
+                self._call("close")
+            except (queue.Empty, Error):
+                pass
+            self._thread.join(timeout=5)
+
+
+class PrefillSessionManager:
+    """Manage active visible-browser prefill sessions for the local dashboard."""
+
+    def __init__(self, *, headless: bool = False) -> None:
+        self._headless = headless
+        self._lock = threading.Lock()
+        self._sessions: dict[str, _PrefillSession] = {}
+
+    def start(self, job_id: int, job_url: str) -> tuple[str, list[dict[str, object]]]:
+        session = _PrefillSession(job_id, job_url, headless=self._headless)
+        session_id = uuid.uuid4().hex
+        with self._lock:
+            self._sessions[session_id] = session
+        return session_id, session.list_tabs()
+
+    def _get(self, session_id: str) -> _PrefillSession:
+        with self._lock:
+            session = self._sessions.get(session_id)
+        if session is None:
+            raise KeyError(f"Prefill session not found: {session_id}")
+        return session
+
+    def list_tabs(self, session_id: str) -> list[dict[str, object]]:
+        return self._get(session_id).list_tabs()
+
+    def job_id_for(self, session_id: str) -> int:
+        return self._get(session_id).job_id
+
+    def fill(
+        self,
+        session_id: str,
+        tab_index: int,
+        profile: Profile,
+        *,
+        cover_note: str | None = None,
+    ) -> tuple[int, PrefillReport]:
+        session = self._get(session_id)
+        report = session.fill(tab_index, profile, cover_note=cover_note)
+        return session.job_id, report
+
+    def close(self, session_id: str) -> None:
+        with self._lock:
+            session = self._sessions.pop(session_id, None)
+        if session is not None:
+            session.close()
+
+    def close_all(self) -> None:
+        with self._lock:
+            sessions = list(self._sessions.values())
+            self._sessions.clear()
+        for session in sessions:
+            session.close()
 
 
 def _demo_form_path() -> Path:

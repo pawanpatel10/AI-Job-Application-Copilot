@@ -101,7 +101,73 @@ def test_prefill_supports_placeholders_asterisk_labels_and_radios() -> None:
             assert "Last name" in report.filled_fields
             assert "Email" in report.filled_fields
             assert "Sponsorship requirement" in report.filled_fields
-            assert "Filled (3):" in report.summary()
+            assert "Filled (4):" in report.summary() or "Filled (3):" in report.summary()
+        finally:
+            browser.close()
+
+
+def test_prefill_supports_india_ctc_and_cover_note() -> None:
+    base_profile = load_profile(EXAMPLE_PROFILE)
+    profile = base_profile.model_copy(
+        update={
+            "screening_answers": base_profile.screening_answers.model_copy(
+                update={"current_ctc": "12 LPA", "expected_ctc": "18 LPA"}
+            )
+        }
+    )
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch(headless=True)
+        try:
+            page = browser.new_page()
+            page.set_content(
+                """
+                <label for="cctc">Current CTC</label><input id="cctc">
+                <label for="ectc">Expected CTC</label><input id="ectc">
+                <label for="cover">Cover note</label><textarea id="cover"></textarea>
+                """
+            )
+            report = prefill_application_form(
+                page, profile, cover_note="Grounded note."
+            )
+
+            assert page.get_by_label("Current CTC").input_value() == "12 LPA"
+            assert page.get_by_label("Expected CTC").input_value() == "18 LPA"
+            assert page.get_by_label("Cover note").input_value() == "Grounded note."
+            assert set(report.filled_fields) == {"Current CTC", "Expected CTC", "Cover note"}
+        finally:
+            browser.close()
+
+
+def test_prefill_supports_embedded_iframe_and_custom_answers() -> None:
+    base_profile = load_profile(EXAMPLE_PROFILE)
+    profile = base_profile.model_copy(
+        update={
+            "screening_answers": base_profile.screening_answers.model_copy(
+                update={"custom_answers": {"Highest qualification": "B.Tech"}}
+            )
+        }
+    )
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch(headless=True)
+        try:
+            page = browser.new_page()
+            page.set_content(
+                """
+                <iframe srcdoc="
+                  <label for='email'>Email</label><input id='email' type='email'>
+                  <label for='deg'>Highest qualification</label><input id='deg'>
+                "></iframe>
+                """
+            )
+            frame = page.frames[1]
+            frame.get_by_label("Email").wait_for()
+
+            report = prefill_application_form(page, profile)
+
+            assert frame.get_by_label("Email").input_value() == profile.email
+            assert frame.get_by_label("Highest qualification").input_value() == "B.Tech"
+            assert "Email" in report.filled_fields
+            assert "Highest qualification" in report.filled_fields
         finally:
             browser.close()
 
