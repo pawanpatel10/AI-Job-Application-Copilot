@@ -1,0 +1,36 @@
+{
+  "india_only": true,
+  "location_keywords": [
+    "India",
+    "Bengaluru",
+    "Bangalore",
+    "Hyderabad",
+    "Pune",
+    "Mumbai",
+    "Gurugram",
+    "Gurgaon",
+    "Noida",
+    "Chennai",
+    "Delhi",
+    "Remote"
+  ],
+  "remotive": false,
+  "arbeitnow": false,
+  "adzuna": true,
+  "adzuna_query": "software engineer",
+  "adzuna_location": "India",
+  "greenhouse": [
+    { "company_name": "Stripe", "board_token": "stripe" },
+    { "company_name": "GitLab", "board_token": "gitlab" },
+    { "company_name": "MongoDB", "board_token": "mongodb" },
+    { "company_name": "Okta", "board_token": "okta" },
+    { "company_name": "Databricks", "board_token": "databricks" },
+    { "company_name": "Rubrik", "board_token": "rubrik" },
+    { "company_name": "Elastic", "board_token": "elastic" },
+    { "company_name": "Twilio", "board_token": "twilio" },
+    { "company_name": "Datadog", "board_token": "datadog" },
+    { "company_name": "Coinbase", "board_token": "coinbase" }
+  ],
+  "lever": [],
+  "ashby": []
+}

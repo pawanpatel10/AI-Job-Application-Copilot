@@ -33,3 +33,14 @@ def test_negative_salary_is_rejected() -> None:
 
     with pytest.raises(ValidationError):
         Profile.model_validate(data)
+
+
+def test_relative_resume_path_is_resolved_from_profile_location(tmp_path: Path) -> None:
+    data = json.loads(EXAMPLE_PATH.read_text(encoding="utf-8"))
+    data["resume_pdf_path"] = "documents/resume.pdf"
+    profile_file = tmp_path / "profile.json"
+    profile_file.write_text(json.dumps(data), encoding="utf-8")
+
+    profile = load_profile(profile_file)
+
+    assert profile.resume_pdf_path == tmp_path / "documents" / "resume.pdf"
