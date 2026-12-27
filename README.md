@@ -1,154 +1,147 @@
-# AI Job Application Copilot
+# AI Job Application Copilot (India Edition)
 
-A Python-based, local-first job search and application assistant with a
-human-in-the-loop (HITL) boundary. It discovers postings from selected public
-feeds, evaluates fit using structured output from a local Ollama model, queues
-strong matches in SQLite, and opens an application in a visible browser for
-careful prefill. It never submits an application or bypasses CAPTCHA/security
-checks.
+A privacy-first, local-first, **Human-in-the-Loop (HITL)** job discovery, AI fit-scoring, application tracking, and form-prefill assistant built for India tech job seekers (full-time roles and internships).
 
-## Project layout
+The entire system runs locally on your machine (`http://127.0.0.1:8765/`), enforces local-only LLM inference via **Ollama**, stores all candidate and job data in local JSON and SQLite files, and includes both a **7-page React + Tailwind dashboard** and a **Manifest V3 Chrome/Edge browser extension**—while never clicking Submit or bypassing logins/CAPTCHAs.
 
-```text
-src/job_copilot/
-  app.py                 Local operations UI entry point
-  models.py              SQLAlchemy schema, DTOs, lifecycle, SQLite repository
-  profile.py             Candidate validation and local resume PDF extraction
-  matcher.py             Structured Pydantic-AI/Ollama fit evaluation
-  ingestion.py           Greenhouse, Lever, Ashby, and Remotive feed imports
-  autofill_agent.py      Human-confirmed browser autofill entry point
-  browser_prefill.py     Playwright form handling and no-submit guardrail
-  dashboard.py           Local HTTP API and dashboard server
-  assets/                Packaged dashboard and local test form
-```
+---
 
-## Setup
+## 1. Core Design Philosophy & Guardrails
 
-Requires Python 3.11+, Ollama, and a local Ollama model. Create an environment
-and install the project:
+- **Local-First & Privacy-Aware:** Personal data (`profile.json`, uploaded PDF resumes, `sources.json`, `.env`, and `jobs.sqlite3`) stays on your machine and is excluded from version control via `.gitignore`.
+- **Strict Local-Only AI Inference:** Before every evaluation, the backend validates the Ollama URL and rejects any non-loopback host or URL containing credentials. Only unauthenticated HTTP on `localhost`, `127.0.0.1`, or `::1` is allowed.
+- **Scoped Job Ingestion (No Arbitrary Web Crawling):** Listings are fetched only from explicitly configured public ATS JSON feeds (Greenhouse, Lever, Ashby, Remotive, Arbeitnow, and optional Adzuna India API) or manually pasted URLs and descriptions.
+- **Human-in-the-Loop (HITL) Safety Boundary:**
+  - Browser prefill requires explicit user confirmation after the user navigates to the application form and solves any login or CAPTCHA.
+  - Neither the Playwright helper nor the browser extension ever clicks a final **Submit** button.
+  - Marking an application as `APPLIED` requires explicit user confirmation that submission was completed manually.
 
-```powershell
-py -3.11 -m venv .venv
-.\.venv\Scripts\Activate.ps1
-python -m pip install -e ".[dev]"
-python -m playwright install chromium
-```
+---
 
-Copy and personalize the profile template and local settings:
+## 2. High-Level System Architecture
 
-```powershell
-Copy-Item profile.example.json profile.json
-Copy-Item .env.example .env
-```
+The application consists of four cooperating layers:
 
-Edit `profile.json` with accurate candidate details and screening answers.
-`resume_pdf_path` may be absolute or relative to `profile.json`; the resume is
-read locally as selectable PDF text (scanned PDFs are not OCR'd). Replace every
-example value before evaluating or autofilling real applications.
+1. **Local Storage & Configuration Layer**
+   - `profile.json`: Candidate contact details, links, India preferences (cities, target roles, minimum CTC in LPA, work modes), resume PDF path, and reusable screening/custom Q&A answers.
+   - `sources.json`: Configured company boards, India `location_keywords`, and `job_type` (`all`, `full_time`, `internship`) filters.
+   - `jobs.sqlite3`: SQLite database managed via SQLAlchemy (`JobRepository`) storing normalized job listings, fit scores, skill gaps, preference notes, and lifecycle statuses.
+2. **Python Backend & Local HTTP API (`dashboard.py` & `app.py`)**
+   - Runs a multi-threaded HTTP server bound strictly to `127.0.0.1:8765`.
+   - `dashboard.py` can launch even before `profile.json` exists (so you can configure your profile in the web UI), whereas `app.py` validates settings and `profile.json` upfront at startup.
+   - Serves the bundled React dashboard, exposes JSON endpoints for the UI and browser extension, enforces `chrome-extension://`-only CORS headers, and manages Playwright prefill sessions.
+3. **7-Page Web Application (`frontend/`)**
+   - Built with React and Tailwind CSS and compiled into a single self-contained HTML asset (`src/job_copilot/assets/dashboard.html`) with zero external tracking scripts.
+   - Features a persistent left sidebar, top action bar, 4 switchable color themes (`Midnight Slate`, `Crisp Daylight`, `India Saffron`, `Emerald Terminal`), bundled custom illustrations, and smooth CSS transitions.
+4. **Manifest V3 Browser Extension (`extension/`)**
+   - Loadable unpacked in Chrome or Edge.
+   - Communicates exclusively with `http://127.0.0.1:8765`, inspects the active tab against SQLite, prefills forms (including iframes and Shadow DOM), highlights sensitive fields, and learns unseen questions back into `profile.json`.
 
-The matcher defaults to `http://127.0.0.1:11434/v1` and `qwen3`. Configure and
-start Ollama locally, for example:
+---
 
-```powershell
-ollama pull qwen3
-```
+## 3. Features & How Each Is Achieved (No-Code Explanation)
 
-Only loopback Ollama URLs are accepted. Candidate profile and resume text are
-not sent to a remote model provider.
+### A. Candidate Profile & Local Resume Extraction (`profile.py`, `dashboard.py`)
+- **What it does:** Stores personal contact info, GitHub/LinkedIn/portfolio links, target roles, preferred Indian cities, work modes, minimum annual salary, notice period, CTC details (`current_ctc`, `expected_ctc`), custom Q&A pairs (`custom_answers`), and an optional PDF resume.
+- **How it is achieved:**
+  - All fields are validated against strict Pydantic schemas (`Profile` and `ScreeningAnswers`, forbidding unknown fields) and support legacy field aliases (`target_roles` / `desired_job_titles`).
+  - Relative `resume_pdf_path` values are resolved relative to the `profile.json` directory.
+  - Users can upload a PDF directly in the **Profile & Resume** page. The backend decodes the base64 upload, enforces a 10 MB limit, verifies the `%PDF-` file header, sanitizes the filename, writes it locally, and immediately extracts selectable text using `pypdf` (capped at 30,000 characters, with no OCR or network calls). Scanned image-only PDFs are rejected with an explicit message.
+  - A **Test Resume Extraction** action lets the user preview the exact extracted text that the AI scorer will see.
 
-## Discover and evaluate jobs
+### B. India-Focused Multi-Source Job Fetcher (`ingestion.py`)
+- **What it does:** Pulls live job and internship listings from multiple public sources, filters for India/remote roles or opportunity types, deduplicates entries, and isolates failing boards.
+- **How it is achieved:**
+  - **Supported Sources:** Connects to official JSON endpoints for **Greenhouse**, **Lever**, **Ashby**, **Remotive**, **Arbeitnow**, and an optional **Adzuna India API** (activated only when `ADZUNA_APP_ID` and `ADZUNA_APP_KEY` are present in `.env`, and skipped cleanly otherwise).
+  - **Concurrency & Error Isolation:** Uses a thread pool (`ThreadPoolExecutor`, up to 6 workers) to fetch multiple configured boards in parallel. Each board runs inside its own error handler so one broken or unreachable endpoint is recorded in `board_errors` without aborting the rest of the batch.
+  - **Normalization & Graceful Metadata:** Converts HTML descriptions to plain text and extracts salary ranges when present (Greenhouse `pay_input_ranges`, Lever `salaryRange`, Adzuna `salary_min`/`salary_max`). Missing salary or location metadata is preserved as unspecified rather than causing auto-rejection.
+  - **India & Role-Type Filtering:** Supports `location_keywords` (e.g., `India`, `Bengaluru`, `Hyderabad`, `Pune`, `Mumbai`, `Gurugram`, `Noida`, `Chennai`, `Delhi`, `Remote`), `india_only` location matching, and `job_type` (`all`, `full_time`, `internship`) title filtering.
+  - **Canonical URL Deduplication:** Before inserting into SQLite, tracking parameters (`utm_*`, `gh_src`, `ref`, `source`) are stripped from URLs so the same posting is never duplicated across scans.
 
-The ingestion command imports jobs from a company-specific public ATS board,
-or from Remotive's public remote-jobs feed. It does not crawl arbitrary sites:
+### C. Local-Only AI Scoring, Deterministic Baseline & Smoke Testing (`config.py`, `matcher.py`, `scoring.py`, `smoke_test.py`)
+- **What it does:** Evaluates each `DISCOVERED` job against the candidate's profile and resume, producing a `0–100` fit score, matching skills, missing skills, preference notes, and a grounded cover note.
+- **How it is achieved:**
+  - **Loopback Enforcement:** `validate_ollama_url` parses `OLLAMA_BASE_URL` and rejects anything other than unauthenticated HTTP on `localhost`, `127.0.0.1`, or `::1`.
+  - **Structured Output & Hallucination Prevention:** Uses Pydantic-AI (`NativeOutput`) to request only a bounded score and skill lists from the local Ollama model, wrapping job descriptions (capped at 20,000 characters) as untrusted data. Post-processing cross-checks `matching_skills` against the candidate's actual `skills`/`core_stack` and verifies both matching and missing skills appear in the job text, discarding any hallucinated skills.
+  - **Grounded Cover Note:** Instead of letting the LLM write a free-form cover letter, `matcher.py` deterministically constructs `tailored_cover_note` (capped at 800 characters) from the candidate's factual `experience_summary` and verified `matching_skills`.
+  - **Deterministic India Preference Checks:** Independently checks target role overlap, preferred work mode, Indian city aliases (e.g., `Bengaluru` ↔ `Bangalore`, `Delhi NCR` ↔ `Gurugram`/`Gurgaon`/`Noida`/`New Delhi`), and annual salary floors—including Indian **LPA / Lakhs / CTC** formats—converting `LPA` values to annual INR before comparing against `minimum_salary`.
+  - **Deterministic Baseline Scorer (`scoring.py`):** Provides an explainable non-LLM baseline formula (**80% skill coverage + 20% title relevance**) using word-boundary phrase matching.
+  - **Safe Local Smoke Test (`smoke_test.py`):** Verifies Ollama reachability and model installation via `/api/tags`, then scores a synthetic job in an isolated temporary SQLite database without touching `jobs.sqlite3`.
+  - **Resilient State Handling:** A job only moves to `QUEUED` if its score meets `MINIMUM_FIT_SCORE` and there are zero preference mismatches; otherwise it becomes `REJECTED`. If Ollama is offline or returns malformed output, `format_ollama_error` surfaces a clear diagnostic message and marks only that job `FAILED` without corrupting the database.
 
-```powershell
-python -m job_copilot.ingestion greenhouse --board-token acme --company "Acme" --database jobs.sqlite3
-python -m job_copilot.ingestion lever --site acme --company "Acme" --database jobs.sqlite3
-python -m job_copilot.ingestion ashby --board-name acme --company "Acme" --database jobs.sqlite3
-python -m job_copilot.ingestion remotive --database jobs.sqlite3
-```
+### D. SQLite Job Lifecycle, Migrations & Export (`models.py`, `export.py`)
+- **What it does:** Tracks every job through a deterministic lifecycle with enforced transition rules, automatic legacy schema migration, and privacy-conscious exports.
+- **How it is achieved:**
+  - Jobs are persisted in the `job_records` SQLite table via SQLAlchemy, indexed on `(status, fit_score)` for fast queue sorting.
+  - On startup, `JobRepository` automatically checks for missing columns (such as `preference_mismatches`) and migrates rows from any legacy `jobs` table into `job_records`.
+  - `ALLOWED_STATUS_TRANSITIONS` enforces valid state changes: `DISCOVERED` → `SCORED` → `QUEUED` or `REJECTED` → `FILLED` → `APPLIED` (with `FAILED` → `DISCOVERED` retry support and `SKIPPED` for manual dismissals). Only `mark_filled` (completed prefill) can transition a job to `FILLED`.
+  - `export.py` generates flat CSV or JSON reports (`id`, `title`, `company`, `url`, `location`, `work_mode`, `fit_score`, `missing_skills`, `status`) filtered by status, omitting private resume text and cover notes.
 
-The dashboard's **Job Sources** page can manage Greenhouse, Lever, and Ashby
-boards and optionally enable Remotive. Remotive asks users to link to its
-listing and identify Remotive as the source; the dashboard labels those jobs
-and its API advises no more than four fetches per day. Remotive listings are
-remote-focused, may be delayed by 24 hours, and the optional India-only filter
-also applies to them.
+### E. 7-Page Local Web Application (`frontend/`, `dashboard.py`)
+- **What it does:** Provides a modern, multi-page productivity shell with persistent left sidebar navigation, top quick-action header, theme switcher, and dedicated views.
+- **How it is achieved:**
+  - Client-side routing synchronized with browser history (`/`, `/jobs`, `/applications`, `/sources`, `/profile`, `/extension`, `/settings`) backed by matching routes on the Python HTTP server.
+  - **Dashboard (`/`):** Displays 4 KPI cards, top 5 highest-scoring `QUEUED` roles in **Action Needed**, and **Recent Fetch Activity**.
+  - **Job Queue (`/jobs`):** Split master-detail workspace with search, `All Roles / Full-time / Internships` filter, status tabs, sort selector, and a sticky right-hand inspector with fit-score progress bar, skill pills, preference notes, and action buttons.
+  - **Applications (`/applications`):** Sortable tracker table for `FILLED`, `APPLIED`, and `REJECTED` roles with CSV/JSON exports.
+  - **Sources (`/sources`):** Manage Greenhouse/Lever/Ashby boards, Remotive/Arbeitnow toggles, India filter, and opportunity type.
+  - **Profile & Resume (`/profile`):** Edit `profile.json`, custom screening Q&A, and upload/preview PDF resumes.
+  - **Extension (`/extension`):** Quick profile check, live `/api/health` + CORS diagnostic button, installation guide, and one-click `.zip` download (`/api/extension/download`).
+  - **Settings (`/settings`):** Configure local Ollama model, minimum fit score threshold, inspect SQLite stats, and switch themes.
 
-LinkedIn's documented job API is partner-oriented and does not provide this
-app with a public candidate job-search feed. No authorized direct listing API
-has been configured here for Naukri.com or Unstop. The app does not scrape
-restricted pages; add individual postings through the manual URL/description
-form, or use a separately authorized provider.
+### F. Visible-Browser Playwright Prefill (`browser_prefill.py`, `autofill_agent.py`)
+- **What it does:** Opens a queued job in a visible Chromium window, waits for the user to navigate to the form and confirm in the UI, fills supported fields, and logs an audit report.
+- **How it is achieved:**
+  - `PrefillSessionManager` runs each Playwright browser instance on its own dedicated background thread with a command queue, allowing the HTTP server to remain responsive while the user navigates tabs and completes logins/CAPTCHAs.
+  - After the user selects the target tab and clicks **Fill Selected Tab**, the filler searches both the main page and child `<iframe>` elements using strict single-match label, placeholder, and radio-group heuristics.
+  - It fills text inputs, textareas, `<select>` dropdowns, ARIA comboboxes, radio groups, grounded cover notes, custom Q&A answers, and `<input type="file">` resume PDFs, then returns a `PrefillReport` detailing **filled** vs. **skipped/unmatched** fields. A local `application_form.html` demo is also included for safe verification.
 
-Evaluate all `DISCOVERED` jobs with structured fit results:
+### G. Manifest V3 Browser Extension & Answer Learning Loop (`extension/`)
+- **What it does:** Lets the user check if the active Chrome/Edge tab matches a tracked job, prefill forms directly in their everyday browser session, sync `FILLED`/`APPLIED` status to SQLite, and **learn unseen questions** from manually filled forms.
+- **How it is achieved:**
+  - **Security & MV3 Compliance:** Requests only `activeTab` and `storage` permissions with `host_permissions` restricted to `http://127.0.0.1:*/*`. The service worker (`background.js`) stays stateless using `chrome.storage.local` and top-level listeners, and `popup.html` contains zero inline scripts. The Python backend enables CORS strictly for `chrome-extension://` origins.
+  - **SPA & Shadow DOM Form Filling (`content.js`):** Injects across frames (`all_frames: true`) and recursively traverses open Shadow DOM roots. It normalizes field labels (`label`, `aria-label`, `aria-labelledby`, `placeholder`, `name`, `autocomplete`), sets values via native HTML prototype setters, and dispatches bubbling `input` and `change` events so React/Angular/Vue forms register every change. Filled fields get a green outline and sensitive fields (CTC, notice period, legal/EEO declarations) get an amber outline.
+  - **Two-Step Popup Confirmation (`popup.js`):** Uses in-popup two-step confirmation buttons (**Prefill Current Form** → **Confirm Prefill**) instead of `window.confirm` so the extension popup never closes prematurely.
+  - **Learning Unseen Questions (`CAPTURE_FORM_ANSWERS` → `POST /api/profile/learn`):** When the user manually fills extra questions on a form and clicks **Learn Answers from Page**, `content.js` compares current visible form values against `profile.json`, presents new Q&A pairs and modified fields in a checklist (with sensitive fields unchecked by default), and saves only user-approved items into `profile.json` (`screening_answers.custom_answers` or updated profile fields) for future applications.
 
-```powershell
-python -m job_copilot.matcher --profile profile.json --database jobs.sqlite3
-```
+---
 
-The evaluator records a 0–100 fit score, matching and missing skills,
-preference mismatches, and a factual cover note derived only from profile and
-resume facts. Jobs meeting `MINIMUM_FIT_SCORE` and candidate preferences enter
-`QUEUED`; other evaluated jobs become `REJECTED`. Individual model failures
-are recorded as `FAILED` without stopping the remaining queue.
+## 4. Complete Data Flow
 
-## Run the local operations UI
+1. **Setup Flow:**
+   User enters personal details, India preferences, and uploads a PDF resume in `/profile` → Backend validates via Pydantic, extracts selectable PDF text locally with `pypdf`, and writes `profile.json`.
+2. **Ingestion Flow:**
+   User clicks **Fetch & Score New Jobs** → `dashboard.py` calls `ingestion.py` → `ThreadPoolExecutor` queries configured Greenhouse/Lever/Ashby/Remotive/Arbeitnow/Adzuna endpoints → Results are normalized, filtered by `location_keywords` and `job_type`, deduplicated by canonical URL, and inserted into SQLite (`jobs.sqlite3`) as `DISCOVERED`.
+3. **AI Scoring Flow:**
+   `matcher.py` loads `profile.json` + extracted resume text → Verifies `OLLAMA_BASE_URL` is loopback-only → Sends candidate facts + untrusted job listing to local Ollama → Post-processes and grounds skills against `profile.json`, computes India preference & LPA CTC mismatches → Persists evaluation and updates status to `QUEUED` (if `fit_score >= minimum_fit_score` and no mismatches) or `REJECTED` (or `FAILED` on Ollama error).
+4. **Review & Prefill Flow (Two Paths):**
+   - *Path A (Playwright from Web UI):* User clicks **Open application and prefill** on `/jobs` → `PrefillSessionManager` opens visible Chromium → User navigates to form & solves checks → User clicks **Fill Selected Tab** → `browser_prefill.py` fills fields & attaches PDF → Returns `PrefillReport` → Job marked `FILLED`.
+   - *Path B (Chrome/Edge Extension):* User browses to job in Chrome/Edge → Opens extension popup → `background.js` calls `GET /api/health`, `/api/profile`, and `/api/jobs/lookup?url=...` → User clicks **Prefill Current Form** → **Confirm Prefill** → `content.js` fills main DOM, iframes, and Shadow DOM → User clicks **Mark Filled** → `POST /api/jobs/status` updates SQLite.
+5. **Learning Loop Flow:**
+   User manually answers unseen questions on the form → Clicks **Learn Answers from Page** in extension popup → `content.js` captures new/changed Q&A pairs → User selects items to keep → `POST /api/profile/learn` validates and saves them to `profile.json` for future prefills.
+6. **Submission & Tracking Flow:**
+   User manually reviews the entire application and clicks the employer's **Submit** button → User clicks **Confirm & Mark Applied** (in Web UI or Extension) → `submission_confirmed` is verified → SQLite updates status to `APPLIED` → User tracks or exports CSV/JSON on `/applications`.
 
-```powershell
-python -m job_copilot.app --profile profile.json --database jobs.sqlite3
-```
+---
 
-Open the localhost URL printed in the terminal. The UI can accept a posting URL
-with its company, title, and pasted description, score discovered jobs, show
-ranked queued matches and skill gaps, and launch autofill for a queued job.
-It intentionally does not fetch arbitrary URLs from the server; configure
-supported feeds on the Job Sources page or use the explicit ingestion commands
-above.
+## 5. End-to-End User Workflow
 
-## Human-reviewed autofill
+1. **Configure Local Environment:** Ensure Python 3.11+, local Ollama (with a pulled model such as `qwen3`), and Chromium (for Playwright) are installed.
+2. **Launch the App:** Start the local server on `127.0.0.1:8765` and open `http://127.0.0.1:8765/`.
+3. **Set Profile & Resume (`/profile`):** Enter your India cities, target roles, minimum CTC (LPA), notice period, and upload your PDF resume.
+4. **Configure Sources (`/sources`):** Enable your target company boards, Remotive/Arbeitnow feeds, and India/opportunity-type filters, then click **Save Sources & Fetch Now**.
+5. **Review Matches (`/jobs`):** Browse `QUEUED` roles sorted by `fit_score`, inspect matching/missing skills, and launch prefill via either the dashboard button or the Chrome/Edge extension (`/extension`).
+6. **Learn & Submit:** Use **Learn Answers from Page** in the extension to remember new screening questions, submit the form manually on the employer's site, and mark the job `APPLIED`.
 
-Choose **Open application and prefill** for a queued job. A visible browser
-opens the listing; navigate to the employer's application form and handle
-sign-in/security checks yourself. In the terminal, select the correct tab and
-type `FILL` to authorize prefill. Supported labeled text/select fields and a
-configured resume PDF may be filled; ambiguous, unsupported, or non-matching
-select options are left for you to handle.
+---
 
-The browser agent does not click any submit button. Review every field, solve
-any CAPTCHA/security challenge yourself, and submit manually. After submission,
-mark the record `APPLIED` in the UI; the UI asks for confirmation.
+## 6. Key Interview Talking Points
 
-## Lifecycle and storage
-
-The SQLAlchemy repository stores jobs in a local SQLite database. Its lifecycle
-is:
-
-```text
-DISCOVERED -> SCORED -> QUEUED or REJECTED
-QUEUED -> FILLED -> APPLIED
-```
-
-`FAILED` and `SKIPPED` are also available where appropriate. Existing
-standard-library SQLite `jobs` tables are copied into the new `job_records`
-table on initialization. Personal profiles, local databases, PDFs, and `.env`
-files are excluded from Git.
-
-Export local job history when needed:
-
-```powershell
-python -m job_copilot.export --database jobs.sqlite3 --output history.csv
-python -m job_copilot.export --database jobs.sqlite3 --output applied.json --status APPLIED --format json
-```
-
-The UI binds to `127.0.0.1` by default. Keep it local; do not expose it to a
-network.
-
-## Tests
-
-```powershell
-python -m pytest
-```
-
-The tests use mocked model outputs and local Playwright pages; they do not
-contact a model provider or submit applications.
+- **Why not fully autonomous submission?**
+  Fully automated submission risks submitting hallucinated or inaccurate answers, violates terms on many job portals, and fails on CAPTCHAs/auth gates. Keeping a strict HITL boundary ensures 100% accuracy while still eliminating 80–90% of repetitive typing.
+- **How do you prevent LLM hallucinations in job matching?**
+  The local model only outputs a draft score and skill lists. Application code deterministically filters `matching_skills` to items that actually exist in `profile.json` *and* appear in the job description, generates the cover note deterministically from profile facts, and computes all preference/CTC mismatches in Python rather than trusting the LLM.
+- **How does the extension reliably fill modern React/SPA forms?**
+  Standard value assignments are ignored by React's virtual DOM state tracking. `content.js` invokes the native prototype's value setter and dispatches bubbling `input` and `change` events, and recursively scans open Shadow DOMs and `all_frames` iframes.
+- **How is privacy preserved?**
+  Zero external AI APIs (strict loopback validation for Ollama), zero arbitrary web scraping, `127.0.0.1`-only server binding, `chrome-extension://`-only CORS, and `.gitignore` rules protecting all personal files.

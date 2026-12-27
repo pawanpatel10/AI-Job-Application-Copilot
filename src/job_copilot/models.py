@@ -86,6 +86,10 @@ class JobRecord(Base):
     )
     tailored_summary: Mapped[str | None] = mapped_column(Text)
     tailored_cover_note: Mapped[str | None] = mapped_column(Text)
+    model_name: Mapped[str | None] = mapped_column(String(200))
+    prompt_version: Mapped[str | None] = mapped_column(String(50))
+    scored_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    latency_ms: Mapped[int | None] = mapped_column(Integer)
     status: Mapped[JobStatus] = mapped_column(
         SqlEnum(
             JobStatus,
@@ -157,6 +161,10 @@ class Job(JobCreate):
     id: int = Field(gt=0)
     status: JobStatus = JobStatus.DISCOVERED
     created_at: datetime | None = None
+    model_name: str | None = None
+    prompt_version: str | None = None
+    scored_at: datetime | None = None
+    latency_ms: int | None = None
 
 
 class JobRepository:
@@ -182,6 +190,7 @@ class JobRepository:
         self.engine = create_engine(database_url, connect_args=connect_args)
         Base.metadata.create_all(self.engine)
         self._migrate_preference_mismatches()
+        self._migrate_audit_columns()
         self._migrate_legacy_jobs()
 
     def add(self, job: JobCreate) -> Job:
@@ -223,7 +232,13 @@ class JobRepository:
                 is not None
             )
 
-    def list(self, status: JobStatus | None = None) -> list[Job]:
+    def list(
+        self,
+        status: JobStatus | None = None,
+        *,
+        limit: int | None = None,
+        offset: int = 0,
+    ) -> list[Job]:
         statement = select(JobRecord)
         if status is not None:
             statement = statement.where(JobRecord.status == status)
@@ -231,6 +246,10 @@ class JobRepository:
             JobRecord.fit_score.desc().nullslast(),
             JobRecord.created_at.desc(),
         )
+        if offset > 0:
+            statement = statement.offset(offset)
+        if limit is not None:
+            statement = statement.limit(limit)
         with Session(self.engine) as session:
             return [
                 Job.model_validate(record)
@@ -272,6 +291,10 @@ class JobRepository:
         tailored_cover_note: str,
         should_apply: bool,
         preference_mismatches: list[str] | None = None,
+        model_name: str | None = None,
+        prompt_version: str | None = None,
+        scored_at: datetime | None = None,
+        latency_ms: int | None = None,
     ) -> Job:
         if not 0 <= fit_score <= 100:
             raise ValueError("Fit score must be between 0 and 100.")
@@ -287,6 +310,10 @@ class JobRepository:
             record.preference_mismatches = preference_mismatches or []
             record.tailored_summary = tailored_summary
             record.tailored_cover_note = tailored_cover_note
+            record.model_name = model_name
+            record.prompt_version = prompt_version
+            record.scored_at = scored_at
+            record.latency_ms = latency_ms
             record.status = JobStatus.SCORED
             session.flush()
         return self.update_status(
@@ -402,3 +429,27 @@ class JobRepository:
                     "preference_mismatches JSON NOT NULL DEFAULT '[]'"
                 )
             )
+
+    def _migrate_audit_columns(self) -> None:
+        inspector = inspect(self.engine)
+        if not inspector.has_table("job_records"):
+            return
+        columns = {
+            column["name"] for column in inspector.get_columns("job_records")
+        }
+        additions = {
+            "model_name": "VARCHAR(200)",
+            "prompt_version": "VARCHAR(50)",
+            "scored_at": "DATETIME",
+            "latency_ms": "INTEGER",
+        }
+        missing = [
+            (col, ddl) for col, ddl in additions.items() if col not in columns
+        ]
+        if not missing:
+            return
+        with self.engine.begin() as connection:
+            for col, ddl in missing:
+                connection.execute(
+                    text(f"ALTER TABLE job_records ADD COLUMN {col} {ddl}")
+                )

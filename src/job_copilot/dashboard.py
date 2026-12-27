@@ -6,10 +6,12 @@ import argparse
 import base64
 import binascii
 import csv
+import hashlib
 import io
 import json
 import re
 import sys
+import uuid
 import zipfile
 from dataclasses import replace
 from http import HTTPStatus
@@ -37,8 +39,12 @@ from job_copilot.ingestion import (
     load_sources,
 )
 from job_copilot.jobs import Job, JobCreate, JobRepository, JobStatus
+from job_copilot.logging_config import get_logger, log_event
 from job_copilot.matcher import format_ollama_error, score_discovered_jobs, score_one_job
 from job_copilot.profile import Profile, extract_resume_text, load_profile
+from job_copilot.tasks import BackgroundTaskManager
+
+_LOGGER = get_logger("job_copilot.dashboard")
 
 
 class StatusUpdate(BaseModel):
@@ -129,6 +135,7 @@ def _make_handler(
     sources_path: Path,
     fetch_runner: FetchRunner,
     session_manager: PrefillSessionManager,
+    task_manager: BackgroundTaskManager,
 ) -> type[BaseHTTPRequestHandler]:
     runtime_settings: dict[str, Settings | None] = {"value": None}
 
@@ -146,8 +153,11 @@ def _make_handler(
             self.end_headers()
 
         def do_GET(self) -> None:
+            if not self._validate_host_header():
+                return
             parsed = urlsplit(self.path)
             path = parsed.path
+            query = parse_qs(parsed.query)
             if path in {
                 "/",
                 "/home",
@@ -163,9 +173,9 @@ def _make_handler(
             elif path == "/api/health":
                 self._send_health()
             elif path == "/api/jobs":
-                self._send_jobs()
+                self._send_jobs(query)
             elif path == "/api/jobs/lookup":
-                self._lookup_job(parse_qs(parsed.query))
+                self._lookup_job(query)
             elif path == "/api/summary":
                 self._send_summary()
             elif path == "/api/profile":
@@ -176,15 +186,21 @@ def _make_handler(
                 self._send_ollama_status()
             elif path == "/api/extension/download":
                 self._send_extension_zip()
+            elif path.startswith("/api/tasks/"):
+                self._send_task_status(path)
             elif path.startswith("/api/prefill/") and path.endswith("/tabs"):
                 self._list_prefill_tabs(path)
             elif path in {"/api/jobs/export.csv", "/api/jobs/export.json"}:
-                self._send_export(path, parse_qs(parsed.query))
+                self._send_export(path, query)
             else:
                 self._send_json(HTTPStatus.NOT_FOUND, {"error": "Not found."})
 
         def do_POST(self) -> None:
-            path = urlsplit(self.path).path
+            if not self._validate_host_header():
+                return
+            parsed = urlsplit(self.path)
+            path = parsed.path
+            query = parse_qs(parsed.query)
             if path == "/api/jobs/status":
                 self._upsert_job_status()
             elif path.startswith("/api/jobs/") and path.endswith("/status"):
@@ -192,7 +208,7 @@ def _make_handler(
             elif path == "/api/jobs":
                 self._create_job()
             elif path == "/api/jobs/score-discovered":
-                self._score_discovered()
+                self._score_discovered(query)
             elif path == "/api/jobs/retry-failed":
                 self._retry_failed()
             elif path == "/api/profile":
@@ -208,7 +224,7 @@ def _make_handler(
             elif path == "/api/sources":
                 self._save_sources()
             elif path == "/api/sources/fetch":
-                self._fetch_sources()
+                self._fetch_sources(query)
             elif path.startswith("/api/jobs/") and path.endswith("/score"):
                 self._score_job(path)
             elif path.startswith("/api/jobs/") and path.endswith("/prefill/start"):
@@ -239,14 +255,28 @@ def _make_handler(
             self.end_headers()
             self.wfile.write(content)
 
-        def _send_jobs(self) -> None:
+        def _send_jobs(self, query: dict[str, list[str]] | None = None) -> None:
+            query = query or {}
+            limit: int | None = None
+            offset = 0
             try:
+                if "limit" in query and query["limit"][0].strip():
+                    limit = max(1, min(int(query["limit"][0]), 500))
+                if "offset" in query and query["offset"][0].strip():
+                    offset = max(0, int(query["offset"][0]))
+            except ValueError:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Invalid limit or offset."})
+                return
+            try:
+                all_jobs = repository.list()
+                total = len(all_jobs)
+                sliced = all_jobs[offset : offset + limit] if limit is not None else all_jobs[offset:]
                 jobs = [
                     {
                         **job.model_dump(mode="json"),
                         "job_description": html_to_text(job.job_description),
                     }
-                    for job in repository.list()
+                    for job in sliced
                 ]
             except SQLAlchemyError as error:
                 self._send_json(
@@ -254,7 +284,7 @@ def _make_handler(
                     {"error": f"Jobs could not be loaded: {error}"},
                 )
                 return
-            self._send_json(HTTPStatus.OK, {"jobs": jobs})
+            self._send_json(HTTPStatus.OK, {"jobs": jobs, "total": total, "offset": offset, "limit": limit})
 
         def _send_summary(self) -> None:
             try:
@@ -673,6 +703,7 @@ def _make_handler(
                 if dest_path.parent != dest_dir:
                     raise ValueError("Invalid resume filename.")
                 dest_path.write_bytes(pdf_bytes)
+                sha256 = hashlib.sha256(pdf_bytes).hexdigest()
                 try:
                     text = extract_resume_text(dest_path)
                 except ValueError:
@@ -699,6 +730,7 @@ def _make_handler(
                     "ok": True,
                     "resume_pdf_path": safe_name,
                     "resolved_path": str(dest_path),
+                    "sha256": sha256,
                     "char_count": len(text),
                     "preview": text[:500],
                 },
@@ -809,7 +841,40 @@ def _make_handler(
             self.end_headers()
             self.wfile.write(content)
 
-        def _score_discovered(self) -> None:
+        def _send_task_status(self, path: str) -> None:
+            task_id = path[len("/api/tasks/") :].strip("/")
+            if not task_id:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Invalid task id."})
+                return
+            record = task_manager.get(task_id)
+            if record is None:
+                self._send_json(HTTPStatus.NOT_FOUND, {"error": "Task not found."})
+                return
+            self._send_json(HTTPStatus.OK, record)
+
+        def _score_discovered(self, query: dict[str, list[str]] | None = None) -> None:
+            query = query or {}
+            if query.get("async") == ["1"]:
+                active_settings = current_settings()
+
+                def run_bg() -> dict[str, object]:
+                    profile = load_profile(profile_path)
+                    results, errors = score_discovered_jobs(
+                        profile,
+                        repository,
+                        settings=active_settings,
+                    )
+                    return {
+                        "scored": len(results),
+                        "queued": sum(1 for j, _ in results if j.status == JobStatus.QUEUED),
+                        "rejected": sum(1 for j, _ in results if j.status == JobStatus.REJECTED),
+                        "errors": [f"Job {jid}: {msg}" for jid, msg in errors],
+                    }
+
+                record = task_manager.submit("score_discovered", run_bg)
+                self._send_json(HTTPStatus.ACCEPTED, record.to_dict())
+                return
+
             try:
                 profile = load_profile(profile_path)
                 results, errors = score_discovered_jobs(
@@ -1115,6 +1180,7 @@ def _make_handler(
                 if dest_path.parent != dest_dir:
                     raise ValueError("Invalid resume filename.")
                 dest_path.write_bytes(pdf_bytes)
+                sha256 = hashlib.sha256(pdf_bytes).hexdigest()
                 try:
                     text = extract_resume_text(dest_path)
                 except ValueError:
@@ -1141,6 +1207,7 @@ def _make_handler(
                     "ok": True,
                     "resume_pdf_path": safe_name,
                     "resolved_path": str(dest_path),
+                    "sha256": sha256,
                     "char_count": len(text),
                     "preview": text[:500],
                 },
@@ -1251,7 +1318,40 @@ def _make_handler(
             self.end_headers()
             self.wfile.write(content)
 
-        def _score_discovered(self) -> None:
+        def _send_task_status(self, path: str) -> None:
+            task_id = path[len("/api/tasks/") :].strip("/")
+            if not task_id:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Invalid task id."})
+                return
+            record = task_manager.get(task_id)
+            if record is None:
+                self._send_json(HTTPStatus.NOT_FOUND, {"error": "Task not found."})
+                return
+            self._send_json(HTTPStatus.OK, record)
+
+        def _score_discovered(self, query: dict[str, list[str]] | None = None) -> None:
+            query = query or {}
+            if query.get("async") == ["1"]:
+                active_settings = current_settings()
+
+                def run_bg() -> dict[str, object]:
+                    profile = load_profile(profile_path)
+                    results, errors = score_discovered_jobs(
+                        profile,
+                        repository,
+                        settings=active_settings,
+                    )
+                    return {
+                        "scored": len(results),
+                        "queued": sum(1 for j, _ in results if j.status == JobStatus.QUEUED),
+                        "rejected": sum(1 for j, _ in results if j.status == JobStatus.REJECTED),
+                        "errors": [f"Job {jid}: {msg}" for jid, msg in errors],
+                    }
+
+                record = task_manager.submit("score_discovered", run_bg)
+                self._send_json(HTTPStatus.ACCEPTED, record.to_dict())
+                return
+
             try:
                 profile = load_profile(profile_path)
                 results, errors = score_discovered_jobs(
@@ -1400,7 +1500,25 @@ def _make_handler(
                 },
             )
 
-        def _fetch_sources(self) -> None:
+        def _fetch_sources(self, query: dict[str, list[str]] | None = None) -> None:
+            query = query or {}
+            if query.get("async") == ["1"]:
+                def run_bg() -> dict[str, object]:
+                    res = fetch_runner(sources_path, profile_path, repository)
+                    return {
+                        "fetched": res.fetched,
+                        "added": res.added,
+                        "duplicates": res.duplicates,
+                        "queued": res.queued,
+                        "rejected": res.rejected,
+                        "board_errors": res.board_errors,
+                        "scoring_errors": res.scoring_errors,
+                    }
+
+                record = task_manager.submit("fetch_and_score", run_bg)
+                self._send_json(HTTPStatus.ACCEPTED, record.to_dict())
+                return
+
             try:
                 result = fetch_runner(sources_path, profile_path, repository)
             except (FileNotFoundError, ValueError, ValidationError) as error:
@@ -1677,6 +1795,23 @@ def _make_handler(
                 {"job": updated.model_dump(mode="json"), "created": False},
             )
 
+        def _validate_host_header(self) -> bool:
+            host_header = (self.headers.get("Host") or "").strip().casefold()
+            if not host_header:
+                return True
+            hostname = host_header.split(":", 1)[0]
+            if host_header.startswith("[::1]"):
+                hostname = "[::1]"
+            if hostname not in {"127.0.0.1", "localhost", "[::1]"}:
+                self._send_json(HTTPStatus.FORBIDDEN, {"error": "Forbidden Host header."})
+                return False
+            return True
+
+        def _send_security_headers(self) -> None:
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("X-Frame-Options", "DENY")
+            self.send_header("Referrer-Policy", "no-referrer")
+
         def _send_cors_headers(self) -> None:
             origin = self.headers.get("Origin", "")
             if origin.startswith("chrome-extension://"):
@@ -1684,14 +1819,25 @@ def _make_handler(
                 self.send_header("Vary", "Origin")
 
         def _send_json(self, status: HTTPStatus, data: object) -> None:
+            request_id = self.headers.get("X-Request-ID") or uuid.uuid4().hex[:12]
             content = json.dumps(data).encode("utf-8")
             self.send_response(status)
             self._send_cors_headers()
+            self._send_security_headers()
+            self.send_header("X-Request-ID", request_id)
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("Content-Length", str(len(content)))
             self.send_header("Cache-Control", "no-store")
             self.end_headers()
             self.wfile.write(content)
+            log_event(
+                _LOGGER,
+                "http_response",
+                request_id=request_id,
+                method=self.command,
+                path=urlsplit(self.path).path,
+                status=int(status),
+            )
 
     return DashboardHandler
 
@@ -1706,10 +1852,12 @@ def create_dashboard_server(
     sources_path: str | Path = "sources.json",
     fetch_runner: FetchRunner = _run_dashboard_fetch,
     session_manager: PrefillSessionManager | None = None,
+    task_manager: BackgroundTaskManager | None = None,
 ) -> ThreadingHTTPServer:
     """Create a dashboard server; it binds to localhost unless explicitly changed."""
 
     manager = session_manager or PrefillSessionManager()
+    bg_tasks = task_manager or BackgroundTaskManager()
     return ThreadingHTTPServer(
         (host, port),
         _make_handler(
@@ -1720,6 +1868,7 @@ def create_dashboard_server(
             Path(sources_path),
             fetch_runner,
             manager,
+            bg_tasks,
         ),
     )
 
@@ -1739,6 +1888,7 @@ def _build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     args = _build_parser().parse_args(argv)
     session_manager = PrefillSessionManager()
+    task_manager = BackgroundTaskManager()
     try:
         repository = JobRepository(args.database)
         server = create_dashboard_server(
@@ -1748,6 +1898,7 @@ def main(argv: list[str] | None = None) -> int:
             args.port,
             sources_path=args.sources,
             session_manager=session_manager,
+            task_manager=task_manager,
         )
     except (OSError, ValueError, SQLAlchemyError) as error:
         print(f"Dashboard could not start: {error}", file=sys.stderr)
@@ -1760,6 +1911,7 @@ def main(argv: list[str] | None = None) -> int:
     except KeyboardInterrupt:
         print("\nDashboard stopped.")
     finally:
+        task_manager.shutdown()
         session_manager.close_all()
         server.server_close()
     return 0

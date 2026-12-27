@@ -467,33 +467,6 @@ def fetch_ashby_jobs(
     return jobs
 
 
-def fetch_remotive_jobs(timeout: float = 15) -> list[JobCreate]:
-    """Fetch and normalize listings from Remotive's public remote-jobs API."""
-
-    url = "https://remotive.com/api/remote-jobs?limit=100"
-    records = _records(_fetch_json(url, timeout), "Remotive")
-    jobs = []
-    for record in records:
-        description = record.get("description")
-        if not isinstance(description, str) or not description.strip():
-            raise JobSourceError("Remotive job is missing a usable description.")
-
-        location = record.get("candidate_required_location")
-        salary = record.get("salary")
-        jobs.append(
-            JobCreate(
-                title=_required_text(record, "title", "Remotive"),
-                company=_required_text(record, "company_name", "Remotive"),
-                url=_required_text(record, "url", "Remotive"),
-                description=html_to_text(description),
-                location=location.strip() if isinstance(location, str) and location.strip() else None,
-                work_mode="Remote",
-                salary_info=salary.strip() if isinstance(salary, str) and salary.strip() else None,
-            )
-        )
-    return jobs
-
-
 def fetch_remotive_jobs(limit: int = 100, timeout: float = 15) -> list[JobCreate]:
     """Fetch and normalize public remote job listings from Remotive."""
 

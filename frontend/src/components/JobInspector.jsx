@@ -105,6 +105,15 @@ export default function JobInspector({
             />
           </div>
         )}
+        {(job.model_name || job.prompt_version || job.latency_ms !== null) && (
+          <p className="theme-muted mt-2 font-mono text-[11px]">
+            {job.model_name ? `Model: ${job.model_name}` : ""}
+            {job.prompt_version ? ` · Prompt: ${job.prompt_version}` : ""}
+            {job.latency_ms !== null && job.latency_ms !== undefined
+              ? ` · ${job.latency_ms}ms`
+              : ""}
+          </p>
+        )}
       </div>
 
       {/* Skills & preference notes */}
