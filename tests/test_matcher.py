@@ -79,6 +79,10 @@ def test_score_one_job_queues_only_profile_skills_and_grounded_note(
     assert updated.fit_score == 88
     assert updated.matching_skills == ["Python", "SQL"]
     assert updated.missing_skills == ["Docker"]
+    assert updated.model_name == "qwen3"
+    assert updated.prompt_version == "v2"
+    assert updated.scored_at is not None
+    assert updated.latency_ms is not None
     assert result.tailored_cover_note == (
         "Experienced software engineer. My listed skills in Python, SQL align with this role."
     )

@@ -787,3 +787,61 @@ def test_extension_learn_endpoint_and_capture_form_answers(tmp_path) -> None:
         server.shutdown()
         server.server_close()
         thread.join()
+
+
+def test_security_headers_host_validation_pagination_and_async_tasks(
+    dashboard,
+) -> None:
+    import time
+    from pathlib import Path
+
+    repository, profile_path, base_url, _prefill_calls = dashboard
+    profile_path.write_text(
+        (Path(__file__).parents[1] / "profile.example.json").read_text(encoding="utf-8"),
+        encoding="utf-8",
+    )
+
+    with post_json(f"{base_url}/api/jobs/score-discovered?async=1", {}) as response:
+        assert response.status == 202
+        queued_task = json.load(response)
+    task_id = queued_task["task_id"]
+
+    deadline = time.monotonic() + 5
+    final_task = None
+    while time.monotonic() < deadline:
+        with urlopen(f"{base_url}/api/tasks/{task_id}") as response:
+            final_task = json.load(response)
+        if final_task["status"] in {"completed", "failed"}:
+            break
+        time.sleep(0.05)
+    assert final_task is not None
+    assert final_task["status"] == "completed"
+    assert final_task["result"]["scored"] == 0
+
+    for idx in range(3):
+        repository.add(
+            JobCreate(
+                title=f"Engineer {idx}",
+                company="Acme",
+                url=f"https://jobs.example.com/eng-{idx}",
+                description="Python role.",
+            )
+        )
+
+    with urlopen(f"{base_url}/api/jobs?limit=2&offset=1") as response:
+        assert response.headers.get("X-Content-Type-Options") == "nosniff"
+        assert response.headers.get("X-Frame-Options") == "DENY"
+        assert response.headers.get("X-Request-ID")
+        page_data = json.load(response)
+    assert page_data["total"] == 3
+    assert len(page_data["jobs"]) == 2
+    assert page_data["limit"] == 2
+    assert page_data["offset"] == 1
+
+    evil_host_req = Request(
+        f"{base_url}/api/health",
+        headers={"Host": "evil.attacker.com"},
+    )
+    with pytest.raises(HTTPError) as forbidden:
+        urlopen(evil_host_req)
+    assert forbidden.value.code == 403

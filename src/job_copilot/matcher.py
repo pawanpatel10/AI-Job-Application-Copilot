@@ -5,6 +5,8 @@ from __future__ import annotations
 import argparse
 import re
 import sys
+import time
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Iterable
 
@@ -19,7 +21,11 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from job_copilot.config import Settings, load_settings, validate_ollama_url
 from job_copilot.jobs import Job, JobRepository, JobStatus
+from job_copilot.logging_config import get_logger, log_event
 from job_copilot.profile import Profile, extract_resume_text, load_profile
+
+PROMPT_VERSION = "v2"
+_LOGGER = get_logger("job_copilot.matcher")
 
 
 class FitEvaluation(BaseModel):
@@ -400,13 +406,17 @@ def score_one_job(
     if job.status != JobStatus.DISCOVERED:
         raise ValueError(f"Only DISCOVERED jobs can be scored; this job is {job.status.value}.")
 
+    active_settings = settings or load_settings()
+    started = time.monotonic()
     evaluation = evaluate_job(
         profile,
         job,
         minimum_score=minimum_score,
         resume_text=resume_text,
-        settings=settings,
+        settings=active_settings,
     )
+    latency_ms = max(0, round((time.monotonic() - started) * 1000))
+    scored_at = datetime.now(timezone.utc)
     updated = repository.save_evaluation(
         job.id,
         fit_score=evaluation.fit_score,
@@ -416,6 +426,20 @@ def score_one_job(
         tailored_cover_note=evaluation.tailored_cover_note,
         should_apply=evaluation.should_apply,
         preference_mismatches=evaluation.preference_mismatches,
+        model_name=active_settings.ollama_model,
+        prompt_version=PROMPT_VERSION,
+        scored_at=scored_at,
+        latency_ms=latency_ms,
+    )
+    log_event(
+        _LOGGER,
+        "job_scored",
+        job_id=job.id,
+        model_name=active_settings.ollama_model,
+        prompt_version=PROMPT_VERSION,
+        fit_score=evaluation.fit_score,
+        status=updated.status.value,
+        latency_ms=latency_ms,
     )
     return updated, evaluation
 
